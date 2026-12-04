@@ -163,6 +163,16 @@ GITHUB_TOKEN=*** GITHUB_REPOSITORY=owner/repo \
 GITHUB_EVENT_PATH=./sample-event.json python action/scan.py
 ```
 
+## Verify
+
+```bash
+pytest                    # canonical, needs pytest installed
+python test_scanner.py    # same 100 checks, no dependencies
+```
+
+Both run the identical assertions: the checks execute at import time, so the two
+paths cannot drift apart.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

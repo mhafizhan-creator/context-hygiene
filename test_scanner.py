@@ -381,11 +381,25 @@ for dirpath, dirnames, filenames in os.walk(HERE):
             offenders.append(os.path.relpath(path, HERE))
 check("repo tree free of literal secrets", not offenders, str(offenders))
 
-for name, ok, detail in results:
-    print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not ok else ""))
+def failures():
+    return [n for n, ok, _ in results if not ok]
 
-failed = [n for n, ok, _ in results if not ok]
-print(f"\n{len(results) - len(failed)}/{len(results)} passed")
-if failed:
-    print("FAILED: " + ", ".join(failed))
-sys.exit(1 if failed else 0)
+
+def test_assertions():
+    """pytest entry point — one test over every check above.
+
+    The checks run at import time, so `pytest test_scanner.py` and
+    `python test_scanner.py` report the same result.
+    """
+    bad = failures()
+    assert not bad, f"{len(bad)} failed: " + "; ".join(bad)
+
+
+if __name__ == "__main__":
+    for name, ok, detail in results:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not ok else ""))
+    bad = failures()
+    print(f"\n{len(results) - len(bad)}/{len(results)} passed")
+    if bad:
+        print("FAILED: " + ", ".join(bad))
+    sys.exit(1 if bad else 0)

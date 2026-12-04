@@ -1,0 +1,7 @@
+# Verification entry point: `pytest`
+# The action itself has no dependencies; pytest is only needed to run the tests,
+# and `python test_scanner.py` works without it. Checks execute at import time,
+# so both paths report the same result.
+[tool.pytest.ini_options]
+testpaths = ["test_scanner.py"]
+addopts = "-q --tb=short"
