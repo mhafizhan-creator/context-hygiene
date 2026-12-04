@@ -1,5 +1,7 @@
 # Context Hygiene
 
+**[mhafizhan-creator.github.io/context-hygiene](https://mhafizhan-creator.github.io/context-hygiene/)** · [see a real blocked PR](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1)
+
 A pull-request secret scanner that runs in GitHub Actions. No pip install, no Docker build, no 40-second startup — it reads the PR diff and finishes in about two seconds.
 
 **What it does**
