@@ -34,20 +34,31 @@ jobs:
 
 That is the whole installation. No API key, no account.
 
+## See it work
+
+Do not take the description on faith — the demo repository has a **real failed run** you can inspect:
+
+- [Blocked pull request](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1) — the check is red, the merge is blocked
+- [The comment it posted](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1#issuecomment) — redacted findings and the fix procedure
+
+## Trust
+
+A secret scanner asking for `pull-requests: write` should be able to account for itself.
+
+- **One file, standard library only.** `action/scan.py` imports `json`, `os`, `re`, `sys`, `urllib`. No pip install, no Docker, no third-party package.
+- **One outbound host.** `api.github.com`, using your workflow's own `GITHUB_TOKEN`. No telemetry, no licence check, no vendor database, no signup.
+- **Never prints a secret.** Findings are masked to `AKIA************LE (20 chars)` in both the comment and the job log.
+- **Runs on your runner.** Nothing is uploaded to us because there is no "us" — there is no server.
+
+Full factual breakdown: [SECURITY.md](SECURITY.md). It is written to be checked against the source, including the limits.
+
 ## Pricing
 
-The action itself is MIT-licensed and free to run — it is your CPU on GitHub's runners, there is nothing for us to meter.
+**Everything is free during the beta** — public and private repositories, all rules, unlimited scans, no card, no account, no expiry on repos you have already installed it in. The point of this phase is to find out whether the tool is worth paying for, and I would rather learn that from your results than from your wallet.
 
-Paid plans add the hosted dashboard: scan history, per-repo trends, policy config and team alerts.
+Planned paid plans are listed in [.github/marketplace.yml](.github/marketplace.yml). They will add the hosted dashboard — scan history, per-repo trends, org policy, team alerts. The scanner itself is MIT and will stay free to self-host.
 
-- **Free** — RM 0/mo. Public repositories, all rules, unlimited scans.
-- **Starter** — RM 5/mo. 3 private repos, 30-day history, email alerts.
-- **Pro** — RM 25/mo. 10 private repos, 12-month history, Slack alerts, custom rule packs.
-- **Team** — RM 50/mo. Unlimited repos, SSO, org-wide policy, audit export.
-
-Billing is handled by Stripe Checkout in Malaysian Ringgit (MYR).
-
-> **Marketplace note:** GitHub Marketplace does not process payments for Actions on your behalf — paid Marketplace listings are billed by GitHub, not Stripe. This repo is therefore listed as a **free action**; paid plans are sold directly through Stripe links on the dashboard. Do not list a paid plan in `marketplace.yml` expecting Stripe to collect it.
+> **Marketplace note:** GitHub Marketplace does not process payments for Actions on your behalf — paid Marketplace listings are billed by GitHub, not Stripe. This is listed as a **free action**; any future paid plan would be sold directly, not through Marketplace.
 
 ## Local run
 

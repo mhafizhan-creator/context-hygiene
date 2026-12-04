@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context Hygiene — block secrets before they merge</title>
+<meta name="description" content="A GitHub Action that blocks pull requests containing hardcoded credentials. Redacts every match, posts a fix report, fails the check. Free during beta.">
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12151a; --line:#222832; --ink:#e6e9ef;
+    --dim:#8b95a5; --accent:#e5484d; --ok:#3dd68c; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:820px;margin:0 auto;padding:0 24px}
+  a{color:#7db3ff;text-decoration:none}
+  a:hover{text-decoration:underline}
+  header{border-bottom:1px solid var(--line);padding:20px 0}
+  header .wrap{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px rgba(229,72,77,.15)}
+  .nav{display:flex;gap:20px;font-size:14px;color:var(--dim)}
+  h1{font-size:clamp(28px,5vw,44px);line-height:1.15;letter-spacing:-.025em;margin:56px 0 16px;font-weight:700}
+  h1 em{font-style:normal;color:var(--accent)}
+  .lede{font-size:18px;color:var(--dim);margin:0 0 32px;max-width:60ch}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.11em;color:var(--dim);font-weight:650;margin:56px 0 18px}
+  p{margin:0 0 16px}
+  ul{margin:0 0 16px;padding-left:20px}
+  li{margin:0 0 9px}
+  code{font-family:var(--mono);font-size:.9em;background:#1a1f27;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  pre{
+    background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.6;margin:0 0 16px;
+  }
+  pre code{background:none;border:0;padding:0;font-size:inherit}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin:0 0 8px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 18px}
+  .card h3{margin:0 0 8px;font-size:14px;font-weight:650;letter-spacing:-.005em}
+  .card p{margin:0;font-size:14px;color:var(--dim)}
+  .cta{
+    display:inline-block;background:var(--ink);color:#0b0d10;font-weight:650;
+    padding:12px 22px;border-radius:6px;font-size:15px;
+  }
+  .cta:hover{text-decoration:none;opacity:.9}
+  .cta.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);margin-left:10px}
+  .tag{
+    display:inline-block;font-family:var(--mono);font-size:11px;letter-spacing:.06em;
+    text-transform:uppercase;color:var(--ok);border:1px solid rgba(61,214,140,.35);
+    background:rgba(61,214,140,.08);border-radius:4px;padding:3px 8px;margin-bottom:18px;
+  }
+  .evidence{border-left:2px solid var(--accent);padding-left:18px;margin:0 0 16px}
+  .red{color:var(--accent)}
+  .green{color:var(--ok)}
+  footer{border-top:1px solid var(--line);margin-top:64px;padding:28px 0;color:var(--dim);font-size:14px}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .note{font-size:14px;color:var(--dim);border-left:2px solid var(--line);padding-left:16px;margin:20px 0}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="brand"><span class="dot"></span> Context Hygiene</div>
+    <nav class="nav">
+      <a href="#how">How it works</a>
+      <a href="#trust">Trust</a>
+      <a href="https://github.com/mhafizhan-creator/context-hygiene">Source</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <span class="tag">Free during beta</span>
+  <h1>Your next secret gets committed in a <em>pull request</em>, not in production.</h1>
+  <p class="lede">
+    Context Hygiene is a GitHub Action that reads the lines your pull request adds,
+    finds hardcoded credentials, posts a redacted report, and fails the check — so the
+    merge button is blocked until someone rotates the key.
+  </p>
+
+  <a class="cta" href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">See a real blocked PR</a>
+  <a class="cta ghost" href="https://github.com/mhafizhan-creator/context-hygiene">Read the source</a>
+
+  <h2 id="how">How it works</h2>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Only the added lines</h3>
+      <p>It scans what this PR introduces. A secret from 2019 will not block you on day one.</p>
+    </div>
+    <div class="card">
+      <h3>Redacts what it finds</h3>
+      <p>Matches are masked to <code>AKIA****LE</code>. It never prints the secret it caught.</p>
+    </div>
+    <div class="card">
+      <h3>Blocks the merge</h3>
+      <p>The check fails, so a required status check stops the merge until it is fixed.</p>
+    </div>
+    <div class="card">
+      <h3>Two seconds, no install</h3>
+      <p>Standard-library Python. No pip, no Docker, no build step, no account.</p>
+    </div>
+  </div>
+
+  <h2>The install is the whole file</h2>
+  <pre><code>name: Secret scan
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  context-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mhafizhan-creator/context-hygiene@v1</code></pre>
+
+  <p class="note">
+    Drop <code>pull-requests: write</code> and it still scans and still fails the check —
+    it just cannot leave a comment. That is the safe degraded mode.
+  </p>
+
+  <h2>What it caught, verbatim</h2>
+
+  <div class="evidence">
+    <pre><code>Scanned 1 changed file(s) -&gt; 3 finding(s). Comment updated.
+
+<span class="red">##[error]</span> AWS Access Key ID — AKIA************LE (20 chars)
+<span class="red">##[error]</span> AWS Secret Access Key — wJal************EY (40 chars)
+<span class="red">##[error]</span> Hardcoded Credential — s3cr************26 (25 chars)
+<span class="red">##[error]</span> Process completed with exit code 1.</code></pre>
+  </div>
+
+  <p>
+    That is not a mock-up. It is the log from
+    <a href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">pull request #1</a>
+    in the demo repository, which is red right now and cannot be merged.
+  </p>
+
+  <h2 id="trust">Trust, stated as facts</h2>
+
+  <p>A scanner asking for <code>pull-requests: write</code> should be able to account for itself. These claims are checkable against <code>action/scan.py</code>:</p>
+
+  <ul>
+    <li><strong>Standard library only.</strong> Imports are <code>json</code>, <code>os</code>, <code>re</code>, <code>sys</code>, <code>urllib</code>. No third-party package exists.</li>
+    <li><strong>One outbound host.</strong> <code>api.github.com</code>, authenticated with your own <code>GITHUB_TOKEN</code>. No telemetry, no licence check, no vendor server.</li>
+    <li><strong>One file read.</strong> <code>GITHUB_EVENT_PATH</code> — the payload the runner already wrote. It does not walk your repository and writes no files.</li>
+    <li><strong>No shell, no eval.</strong> No <code>subprocess</code>, no <code>eval</code>, no <code>exec</code>, no <code>pickle</code>.</li>
+    <li><strong>Your runner, your CPU.</strong> There is no server to leak to, because there is no server.</li>
+  </ul>
+
+  <p>
+    The full breakdown, including what it <em>cannot</em> do, is in
+    <a href="https://github.com/mhafizhan-creator/context-hygiene/blob/main/SECURITY.md">SECURITY.md</a>.
+  </p>
+
+  <h2>Honest limits</h2>
+
+  <ul>
+    <li><strong>Regex, not entropy.</strong> It recognises known credential shapes. A random string with no telling name passes.</li>
+    <li><strong>Added lines only.</strong> Historical exposure is a different problem, and this tool deliberately does not try to solve it.</li>
+    <li><strong>Not a replacement for GitHub's native scanning.</strong> Use both. This one's value is that it <em>fails a check</em>, which can block a merge.</li>
+    <li><strong>Rotating is the fix.</strong> A credential is compromised the moment it is pushed. Deleting the line is not remediation.</li>
+  </ul>
+
+  <h2>Price</h2>
+
+  <p>
+    <strong>Free during beta.</strong> Public and private repositories, all rules, unlimited scans.
+    No card, no account, no expiry on repositories where it is already installed.
+  </p>
+  <p>
+    The point of this phase is to find out whether the tool is worth paying for, and that is a
+    question your results answer better than your wallet does. A hosted dashboard — scan history,
+    per-repo trends, team alerts — is planned. The scanner itself is MIT and stays free to self-host.
+  </p>
+
+  <p style="margin-top:28px">
+    <a class="cta" href="https://github.com/mhafizhan-creator/context-hygiene">Install the action</a>
+  </p>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Context Hygiene · MIT licensed</span>
+    <span><a href="https://github.com/mhafizhan-creator/context-hygiene/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/mhafizhan-creator/context-hygiene">GitHub</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

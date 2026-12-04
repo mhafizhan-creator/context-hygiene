@@ -12,17 +12,28 @@ features:
   - Posts or updates a single PR comment with a fix procedure.
   - Fails the check so the merge is blocked until fixed.
   - Stdlib-only Python — no pip install, no Docker, ~2s runtime.
+status: beta — free for everyone, no card required
 plans:
   - name: Free
     price_myr_month: 0
-    features: Public repos, all rules, unlimited scans.
+    status: available
+    features: Public and private repos, all rules, unlimited scans, no account.
   - name: Starter
-    price_myr_month: 5
-    features: 3 private repos, 30-day history, email alerts.
+    price_myr_year: 50
+    price_myr_month_equivalent: 4.17
+    status: planned
+    features: Private repos, 30-day scan history, email alerts.
   - name: Pro
     price_myr_month: 25
-    features: 10 private repos, 12-month history, Slack alerts, custom rules.
+    status: planned
+    features: 10 private repos, 12-month history, Slack alerts, custom rule packs.
   - name: Team
     price_myr_month: 50
+    status: planned
     features: Unlimited repos, SSO, org policy, audit export.
-billing_note: Paid plans are billed with Stripe Checkout in MYR. The Marketplace listing itself is free.
+billing_note: >-
+  The Marketplace listing is free and the scanner is MIT. Planned paid plans cover the hosted
+  dashboard only, would be billed directly with Stripe Checkout in MYR, and are not for sale yet.
+  The low tier is priced annually on purpose: Stripe Malaysia charges 3% + RM1.00 per charge, so
+  billing RM5 twelve times a year loses 23% to fees, while one annual charge loses 5%.
+
