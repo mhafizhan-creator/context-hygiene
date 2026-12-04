@@ -101,7 +101,15 @@
     </div>
     <div class="card">
       <h3>Blocks the merge</h3>
-      <p>The check fails, so a required status check stops the merge until it is fixed.</p>
+      <p>The check fails, so a required status check stops the merge. Every finding is graded critical to low, and you choose what blocks.</p>
+    </div>
+    <div class="card">
+      <h3>20 detectors</h3>
+      <p>AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Google, SendGrid, Twilio, Mailgun, npm, PyPI, Azure, database URLs — plus a generic rule and an entropy heuristic.</p>
+    </div>
+    <div class="card">
+      <h3>Native code scanning</h3>
+      <p>Emits SARIF, so findings land in the Security tab annotated on the diff, not just in a comment.</p>
     </div>
     <div class="card">
       <h3>Two seconds, no install</h3>
@@ -160,9 +168,9 @@ jobs:
   <p>A scanner asking for <code>pull-requests: write</code> should be able to account for itself. These claims are checkable against <code>action/scan.py</code>:</p>
 
   <ul>
-    <li><strong>Standard library only.</strong> Imports are <code>bisect</code>, <code>json</code>, <code>os</code>, <code>re</code>, <code>sys</code>, <code>urllib</code>. No third-party package exists.</li>
+    <li><strong>Standard library only.</strong> Imports are <code>bisect</code>, <code>json</code>, <code>math</code>, <code>os</code>, <code>re</code>, <code>sys</code>, <code>urllib</code>. No third-party package exists.</li>
     <li><strong>One outbound host.</strong> <code>api.github.com</code>, authenticated with your own <code>GITHUB_TOKEN</code>. No telemetry, no licence check, no vendor server.</li>
-    <li><strong>Two paths read, one written.</strong> It reads the event payload the runner already wrote, plus your optional config. It appends to the job summary. It never walks your repository.</li>
+    <li><strong>Two paths read, two written.</strong> The event payload the runner already wrote, plus your optional config in. The job summary and SARIF report out. It never walks your repository.</li>
     <li><strong>Fails closed.</strong> If it cannot fetch, parse or see, the check goes red. There is no path where a scan that could not run is reported as passing.</li>
     <li><strong>No shell, no eval.</strong> No <code>subprocess</code>, no <code>eval</code>, no <code>exec</code>, no <code>pickle</code>.</li>
     <li><strong>Your runner, your CPU.</strong> There is no server to leak to, because there is no server.</li>
@@ -176,7 +184,7 @@ jobs:
   <h2>Honest limits</h2>
 
   <ul>
-    <li><strong>Regex, not entropy.</strong> It recognises known credential shapes. A random string with no telling name passes.</li>
+    <li><strong>Entropy is a heuristic, tuned for precision.</strong> It fires above 4.5 bits per character on 20+ character values mixing letters and digits, and ignores pure hex. Base64-encoded plaintext often sits near 4.2 and <em>will be missed</em>. Deliberate: a noisy blocking check gets uninstalled.</li>
     <li><strong>Defeatable by intent.</strong> Splitting a secret across string literals is caught. <em>Computing</em> one at runtime — <code>decrypt(...)</code>, <code>os.popen("echo x|base64 -d")</code> — is invisible to anything that only reads a diff.</li>
     <li><strong>Added lines only.</strong> Historical exposure is a different problem, and this tool deliberately does not try to solve it.</li>
     <li><strong>Some files cannot be read.</strong> When GitHub omits a diff, the file is named as unreviewed rather than silently passed — but it is still not read.</li>

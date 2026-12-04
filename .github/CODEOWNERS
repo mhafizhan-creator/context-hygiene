@@ -1,0 +1,12 @@
+# The scanner is installed by other repositories with pull-requests: write, and
+# a contributor can edit the workflow that invokes it inside their own pull
+# request. Require the owner's review on the parts that execute.
+#
+# NOTE: CODEOWNERS only enforces anything if branch protection has
+# "Require review from Code Owners" enabled for main.
+
+/action/                  @mhafizhan-creator
+/action.yml               @mhafizhan-creator
+/.github/workflows/       @mhafizhan-creator
+/test_scanner.py          @mhafizhan-creator
+/examples/                @mhafizhan-creator

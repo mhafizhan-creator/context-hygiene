@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -262,6 +263,82 @@ check("load_config ignores unknown keys", "extra" not in loaded)
 
 missing = mod.load_config()
 check("missing config is not an error", missing["path"] is None)
+
+# ------------------------------- 9c. severity, providers, entropy, SARIF
+check("every finding carries a valid severity",
+      all(h["severity"] in mod.SEVERITY_ORDER for h in f1))
+aws = [h for h in f1 if h["rule"] == "AWS Access Key ID"]
+check("AWS access key is critical", bool(aws) and aws[0]["severity"] == "critical")
+check("severity counts sum to the finding count",
+      sum(mod.severity_counts(f1).values()) == len(f1))
+check("severity ordering is monotonic",
+      mod.SEVERITY_ORDER["low"] < mod.SEVERITY_ORDER["medium"]
+      < mod.SEVERITY_ORDER["high"] < mod.SEVERITY_ORDER["critical"])
+
+
+def caught_by(body, rule):
+    hits = mod.scan_patch("a.py", "@@ -1,1 +1,2 @@\n ctx\n+" + body + "\n")
+    return rule in {h["rule"] for h in hits}
+
+
+providers = [
+    ("OpenAI API Key", 'KEY = "sk-' + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" + '"'),
+    ("Anthropic API Key", 'KEY = "sk-ant-api03-' + "AbC1dEf2GhI3jKl4MnO5pQr6" + '"'),
+    ("SendGrid API Key", 'KEY = "SG.' + "AbC1dEf2GhI3jKl4" + "." + "MnO5pQr6StU7vWx8Yz9aB0cD1eF2gH3" + '"'),
+    ("Twilio API Key", 'SID = "SK' + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6" + '"'),
+    ("Mailgun API Key", 'KEY = "key-' + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6" + '"'),
+    ("npm Token", 'TOK = "npm_' + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8" + '"'),
+    ("Database URL with Password",
+     'DB = "postgres://admin:' + "Sup3rS3cret" + '@db.internal:5432/app"'),
+    ("Azure Storage Account Key",
+     'CONN = "AccountName=x;AccountKey=' + ("A" * 20)
+     + "b1C2d3E4f5G6h7I8j9K0l1M2n3O4p5Q6r7S8t9U0v1W2x3Y4z5" + '"'),
+]
+for rule, body in providers:
+    check(f"provider rule: {rule}", caught_by(body, rule))
+
+check("Stripe live and test keys are different rules",
+      caught_by('K = "' + "sk_" + "live_" + "a" * 30 + '"', "Stripe Live Key")
+      and caught_by('K = "' + "sk_" + "test_" + "a" * 30 + '"', "Stripe Test Key"))
+
+# entropy heuristic
+check("entropy fires on a random-looking literal", mod.looks_random("aB3xK9mQ2pL7vN4wR8tY6uZ1"))
+check("entropy ignores a hex digest", not mod.looks_random("5d41402abc4b2a76b9719d911017c592"))
+check("entropy ignores a uuid", not mod.looks_random("550e8400-e29b-41d4-a716-446655440000"))
+check("entropy ignores plain words", not mod.looks_random("context-hygiene-scanner"))
+check("entropy ignores urls", not mod.looks_random("https://example.com/path/to/thing"))
+check("entropy ignores short values", not mod.looks_random("ab12CD34"))
+ent = mod.scan_patch("a.py", '@@ -1,1 +1,2 @@\n ctx\n+X = "aB3xK9mQ2pL7vN4wR8tY6uZ1"\n')
+check("entropy finding is reported", any(h["rule"] == mod.ENTROPY for h in ent), str(ent))
+check("entropy finding is medium severity",
+      all(h["severity"] == "medium" for h in ent if h["rule"] == mod.ENTROPY))
+
+# SARIF
+sarif = mod.build_sarif(f1)
+check("sarif is 2.1.0", sarif["version"] == "2.1.0")
+check("sarif has exactly one run", len(sarif["runs"]) == 1)
+run = sarif["runs"][0]
+check("sarif driver is named", run["tool"]["driver"]["name"] == "Context Hygiene")
+check("sarif declares at least one rule", len(run["tool"]["driver"]["rules"]) >= 1)
+check("sarif results match the findings", len(run["results"]) == len(f1))
+check("sarif levels are valid",
+      all(r["level"] in ("error", "warning", "note") for r in run["results"]))
+check("sarif rule ids are slugs",
+      all(re.fullmatch(r"[a-z0-9-]+", r["ruleId"]) for r in run["results"]))
+check("sarif line numbers are >= 1",
+      all(r["locations"][0]["physicalLocation"]["region"]["startLine"] >= 1
+          for r in run["results"]))
+check("sarif is json serialisable", isinstance(json.dumps(sarif), str))
+check("empty finding set still yields valid sarif",
+      mod.build_sarif([])["runs"][0]["results"] == [])
+
+# comment reflects the threshold
+passing = mod.build_comment(f1, [], "", 0, "critical")
+check("comment says the check passes when nothing meets the threshold", "passes" in passing)
+failing = mod.build_comment(f1, [], "", len(f1), "low")
+check("comment says the check fails when findings block", "this check fails" in failing)
+check("comment table has a severity column", "| Severity |" in failing)
+check("comment summarises severities", "critical" in failing)
 
 # ---------------------------------------------------------- 10. tree hygiene
 offenders = []

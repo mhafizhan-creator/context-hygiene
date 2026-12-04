@@ -7,15 +7,16 @@ prove what it touches. This document is a factual description of the code in
 ## The whole dependency list
 
 ```
-bisect, json, os, re, sys, urllib.error, urllib.request
+bisect, json, math, os, re, sys, urllib.error, urllib.request
 ```
 
 All Python standard library. There is no `requirements.txt`, no `pip install`,
 no third-party package, no Docker image, and nothing is downloaded at runtime
 except the `actions/setup-python` toolchain that GitHub hosts.
 
-`bisect` is used for line-number arithmetic when reassembling string literals.
-`urllib` is used for exactly one purpose: talking to the GitHub REST API.
+`bisect` is used for line-number arithmetic when reassembling string literals;
+`math` for the entropy calculation. `urllib` is used for exactly one purpose:
+talking to the GitHub REST API.
 
 ## Outbound network
 
@@ -44,18 +45,19 @@ repository is transmitted anywhere except to GitHub, by GitHub, on your runner.
 
 ## Filesystem
 
-The scanner reads **two** paths and writes **one**.
+The scanner reads **two** paths and writes **two**.
 
 | Path | Mode | Why |
 |---|---|---|
 | `GITHUB_EVENT_PATH` | read | the JSON event payload the Actions runner already wrote to disk |
 | `.context-hygiene.json` | read (optional) | your own allow/skip configuration, if you added one |
 | `$GITHUB_STEP_SUMMARY` | append | the report, so a fork PR still gets one |
+| `context-hygiene.sarif` | write | the SARIF report for code scanning; configurable, and skipped when set empty |
 
 The diff itself arrives in the HTTP response. The scanner does **not** walk your
 working tree, does not read your source files, and never modifies your checkout.
-Its only write is appending to the job summary file that GitHub provides for
-exactly that purpose.
+Both writes are artefacts GitHub or the consumer workflow asked for: the job
+summary, and the SARIF file name you configured.
 
 If `.context-hygiene.json` is absent, malformed, or contains an invalid regular
 expression, the scanner continues with that pattern ignored and says so in the

@@ -1,5 +1,8 @@
 # Context Hygiene
 
+![test](https://github.com/mhafizhan-creator/context-hygiene/actions/workflows/test.yml/badge.svg)
+![license](https://img.shields.io/badge/license-MIT-blue)
+
 **[mhafizhan-creator.github.io/context-hygiene](https://mhafizhan-creator.github.io/context-hygiene/)** · [see a real blocked PR](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/2)
 
 A pull-request secret scanner that runs in GitHub Actions. No pip install, no Docker build, no 40-second startup — it reads the PR diff and finishes in about two seconds.
@@ -7,7 +10,9 @@ A pull-request secret scanner that runs in GitHub Actions. No pip install, no Do
 **What it does**
 
 - Reads the files a pull request changes and scans **only the added lines**. It will not block you over a secret someone committed in 2019.
-- Matches AWS keys, GitHub tokens, Stripe keys, Slack tokens, Google API keys, private key blocks, JWTs and generic `password = "..."` assignments. Secrets split across string literals or written with `\u` escapes are reassembled before matching.
+- Matches **18 credential families**: AWS access keys and secrets, GitHub tokens, Stripe (live and test), OpenAI, Anthropic, Slack, Google, SendGrid, Twilio, Mailgun, npm, PyPI, Azure storage, database URLs with an inline password, private key blocks and JWTs. Add the generic `password = "..."` rule and a high-entropy heuristic and it is **20 detectors** in one file.
+- **Grades every finding** critical / high / medium / low, and fails the check only at or above a threshold you choose.
+- Secrets split across string literals, written with `\u` escapes, or upper-cased to hide the prefix are reassembled before matching.
 - **Redacts every match.** Short values are masked completely; longer ones show at most 6 characters. A secret scanner that echoes secrets into a PR comment is a liability, not a product.
 - **Reports what it could not see.** Files GitHub refuses to diff (binary, generated, very large) are named in the comment and job summary as unreviewed. It does not pretend they were clean.
 - **Stays silent when clean.** No findings means no comment — and any previous findings comment is updated to "resolved" instead of left as a stale alarm.
@@ -66,6 +71,51 @@ Both keys are regular expressions matched against the changed file's path. A
 missing or invalid config is not an error — a broken config should never
 silence the scanner. Full details: [`examples/config-explained.md`](examples/config-explained.md).
 
+### Choosing what blocks a merge
+
+Every finding is graded. `fail-on-severity` decides where the line is:
+
+```yaml
+      - uses: mhafizhan-creator/context-hygiene@v1
+        with:
+          fail-on-severity: high    # critical + high block; medium and low are reported only
+```
+
+| Severity | Rules |
+|---|---|
+| **critical** | AWS keys, GitHub tokens, Stripe live, OpenAI, Anthropic, Azure storage, database URLs, private key blocks |
+| **high** | Slack, Google, SendGrid, Twilio, Mailgun, npm, PyPI |
+| **medium** | hardcoded `password`/`token` assignments, JWTs, high-entropy strings |
+| **low** | Stripe test keys |
+
+Default is `low` — everything blocks. Findings below the threshold still appear
+in the comment, the job summary and SARIF; they just do not fail the check.
+
+## Code scanning (SARIF)
+
+The action writes `context-hygiene.sarif`. Upload it and findings appear in the
+repository's **Security → Code scanning** tab, annotated on the exact diff lines,
+instead of only as a bot comment:
+
+```yaml
+      - uses: mhafizhan-creator/context-hygiene@v1
+        with:
+          sarif: context-hygiene.sarif
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: context-hygiene.sarif
+          category: context-hygiene
+```
+
+`if: always()` matters: the scan exits non-zero when it finds something, and
+without it the upload step is skipped exactly when you need it.
+
+Code scanning is free on public repositories. On private repositories it needs
+GitHub Advanced Security, so leave the `sarif` input empty there and rely on the
+comment and job summary instead.
+
 ## See it work
 
 Do not take the description on faith — the demo repository holds real runs you can inspect:
@@ -79,9 +129,9 @@ The red-to-green transition on #1 is the whole product in one thread.
 
 A secret scanner asking for `pull-requests: write` should be able to account for itself.
 
-- **Standard library only.** `action/scan.py` imports `json`, `os`, `re`, `sys`, `bisect`, `urllib`. No pip install, no Docker, no third-party package.
+- **Standard library only.** `action/scan.py` imports `bisect`, `json`, `math`, `os`, `re`, `sys`, `urllib`. No pip install, no Docker, no third-party package.
 - **One outbound host.** `api.github.com`, using your workflow's own `GITHUB_TOKEN`. No telemetry, no licence check, no vendor database, no signup.
-- **Two files read, one written.** It reads the event payload GitHub already wrote, plus your optional `.context-hygiene.json`. It writes only to the job summary. It never walks your repository and never modifies your checkout.
+- **Two paths read, two written.** It reads the event payload GitHub already wrote, plus your optional `.context-hygiene.json`. It writes the job summary and the SARIF report. It never walks your repository and never modifies your checkout.
 - **Never prints a secret.** Values up to 12 characters are masked completely; longer ones reveal at most 6 characters. Same masking in the comment and the job log.
 - **Fails closed.** If it cannot see, it does not pass the pull request.
 - **Runs on your runner.** Nothing is uploaded to us because there is no "us" — there is no server.
@@ -90,7 +140,8 @@ Full factual breakdown: [SECURITY.md](SECURITY.md). It is written to be checked 
 
 ## Honest limits
 
-- **Regex, not entropy.** It recognises known credential shapes. A random string with no telling name passes.
+- **Entropy is a heuristic, tuned for precision.** It fires above 4.5 bits per character on values of 20+ characters that mix letters and digits, and ignores pure hex (hashes are everywhere). Base64-encoded plaintext often lands around 4.2 and **will be missed**. That is deliberate — a noisy blocking check gets uninstalled.
+- **Provider patterns are shapes, not validation.** It cannot tell a real `sk_live_…` from a fake one, which is why every finding is redacted and a human decides.
 - **Defeatable by intent.** Assembling a value at runtime — `decrypt(...)`, `os.popen("echo x|base64 -d")`, a value fetched from a remote config — is invisible to anything that only reads a diff. Splitting a secret across string literals is caught; computing one is not.
 - **Added lines only.** Historical exposure is a different problem, and this tool deliberately does not try to solve it.
 - **Some files cannot be read.** When GitHub omits a diff, the file is named as unreviewed rather than silently passed — but it is still not read.

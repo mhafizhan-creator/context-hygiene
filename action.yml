@@ -26,6 +26,18 @@ inputs:
       but those files are always named in the comment and job summary.
     required: false
     default: "false"
+  fail-on-severity:
+    description: >-
+      Lowest severity that fails the check: critical, high, medium or low.
+      Everything at or above it blocks; lower findings are still reported.
+    required: false
+    default: "low"
+  sarif:
+    description: >-
+      Path to write a SARIF report for GitHub code scanning. Set to an empty
+      string to skip it.
+    required: false
+    default: "context-hygiene.sarif"
   config:
     description: Path to a JSON config file with `allow` and `skip_files` regex lists.
     required: false
@@ -46,5 +58,7 @@ runs:
         INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
         INPUT_FAIL_ON_UNSCANNED: ${{ inputs.fail-on-unscanned }}
+        INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
+        INPUT_SARIF: ${{ inputs.sarif }}
         INPUT_CONFIG: ${{ inputs.config }}
       run: python "${{ github.action_path }}/action/scan.py"

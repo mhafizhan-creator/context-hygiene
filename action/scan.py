@@ -13,10 +13,13 @@ Fails CLOSED. If it cannot fetch, cannot parse, or cannot see a file, it says
 so and the check goes red. A scanner that cannot see must not report that
 there is nothing to see.
 
-Exit code 1 when findings exist -> the required check fails -> merge blocked.
+Emits SARIF so GitHub code scanning can render the findings natively.
+
+Exit code 1 when a finding is at or above the failure threshold -> merge blocked.
 """
 import bisect
 import json
+import math
 import os
 import re
 import sys
@@ -26,30 +29,79 @@ import urllib.request
 MARKER = "<!-- context-hygiene:v1 -->"
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 CONFIG_FILE = ".context-hygiene.json"
+VERSION = "1.2.0"
+HOMEPAGE = "https://github.com/mhafizhan-creator/context-hygiene"
 
 GENERIC = "Hardcoded Credential"
+ENTROPY = "High-Entropy String"
 
+# Severity, worst last. Used for the report column and the failure threshold.
+SEVERITY_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+SEVERITY_ICON = {"critical": "🟥", "high": "🟧", "medium": "🟨", "low": "⬜"}
+
+# (name, severity, regex, capture group holding the secret)
+#
 # Rules that match a credential shape anywhere in the text. These also run over
 # reassembled string literals, so `"AKIA" + "IOSFODNN7EXAMPLE"` is caught.
 # Boundaries use a lookbehind rather than \b, because a secret split across
 # literals joins with no word boundary between the fragments.
+# Order matters: when two rules match the same value, the first one wins.
 PATTERN_RULES = [
-    ("AWS Access Key ID", re.compile(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}"), 0),
-    ("AWS Secret Access Key", re.compile(r"(?i)aws_?secret_?access_?key\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})"), 1),
-    ("GitHub Token", re.compile(r"(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,})"), 1),
-    ("Stripe Secret Key", re.compile(r"(?<![A-Za-z0-9_])(sk_(?:live|test)_[A-Za-z0-9]{24,})"), 1),
-    ("Slack Token", re.compile(r"(?<![A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9-]{10,})"), 1),
-    ("Google API Key", re.compile(r"(?<![A-Za-z0-9_])(AIza[0-9A-Za-z\-_]{35})"), 1),
-    ("Private Key Block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"), 0),
-    ("JSON Web Token", re.compile(r"(?<![A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"), 1),
+    ("AWS Access Key ID", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}"), 0),
+    ("AWS Secret Access Key", "critical",
+     re.compile(r"(?i)aws_?secret_?access_?key\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})"), 1),
+    ("GitHub Token", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,})"), 1),
+    ("Stripe Live Key", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])(sk_live_[A-Za-z0-9]{24,})"), 1),
+    ("Anthropic API Key", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])(sk-ant-[A-Za-z0-9_-]{20,})"), 1),
+    ("OpenAI API Key", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])(sk-(?!ant-|live_|test_)[A-Za-z0-9_-]{32,})"), 1),
+    ("Database URL with Password", "critical",
+     re.compile(r"(?<![A-Za-z0-9_])"
+                r"((?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://"
+                r"[^\s:@/]{1,64}:[^\s@/]{6,}@[^\s/]{4,})"), 1),
+    ("Azure Storage Account Key", "critical",
+     re.compile(r"(?i)\bAccountKey\s*=\s*([A-Za-z0-9+/=]{40,})"), 1),
+    ("Private Key Block", "critical",
+     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"), 0),
+    ("Slack Token", "high",
+     re.compile(r"(?<![A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9-]{10,})"), 1),
+    ("Google API Key", "high",
+     re.compile(r"(?<![A-Za-z0-9_])(AIza[0-9A-Za-z\-_]{35})"), 1),
+    ("SendGrid API Key", "high",
+     re.compile(r"(?<![A-Za-z0-9_])(SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"), 1),
+    ("Twilio API Key", "high",
+     re.compile(r"(?<![A-Za-z0-9])(SK[0-9a-fA-F]{32})(?![0-9a-fA-F])"), 1),
+    ("Mailgun API Key", "high",
+     re.compile(r"(?<![A-Za-z0-9_-])(key-[0-9a-zA-Z]{32})(?![0-9a-zA-Z])"), 1),
+    ("npm Token", "high",
+     re.compile(r"(?<![A-Za-z0-9_])(npm_[A-Za-z0-9]{36})"), 1),
+    ("PyPI Token", "high",
+     re.compile(r"(?<![A-Za-z0-9_])(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,})"), 1),
+    ("JSON Web Token", "medium",
+     re.compile(r"(?<![A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"), 1),
+    ("Stripe Test Key", "low",
+     re.compile(r"(?<![A-Za-z0-9_])(sk_test_[A-Za-z0-9]{24,})"), 1),
 ]
 
 # Needs identifier context, so it runs per line and NOT over reassembled literals.
 # The value charset excludes quotes and newlines only, so passwords containing
 # spaces or parentheses are still matched.
-GENERIC_RULE = (GENERIC, re.compile(
+GENERIC_RULE = (GENERIC, "medium", re.compile(
     r"(?i)[A-Za-z0-9_]*(?:api[_-]?key|apikey|secret|password|passwd|token|credential)"
     r"[A-Za-z0-9_]*\s*[:=]\s*['\"]?([^'\"\n\r]{12,})"), 1)
+
+# Entropy heuristic: a long random-looking literal. Requires both a letter and a
+# digit, and rejects pure hex, because hashes are ordinary in source code.
+# 4.5 bits/char is deliberately strict: base64-encoded plaintext often lands
+# around 4.2 and will NOT be caught. Precision beats noise for a blocking check.
+ENTROPY_MIN_LEN = 20
+ENTROPY_MIN_BITS = 4.5
+ENTROPY_CHARSET = re.compile(r"^[A-Za-z0-9+/=_.\-]+$")
+PURE_HEX = re.compile(r"^[0-9a-fA-F]+$")
 
 # Values that look like secrets but are placeholders / test fixtures / references.
 ALLOW = re.compile(
@@ -113,7 +165,7 @@ def api(method, path, payload=None, token=None):
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("X-GitHub-Api-Version", "2022-11-28")
-    req.add_header("User-Agent", "context-hygiene/1.0")
+    req.add_header("User-Agent", f"context-hygiene/{VERSION}")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     if data:
@@ -158,10 +210,9 @@ def unescape(text):
     if "\\" not in text:
         return text
     try:
-        decoded = text.encode("utf-8", "surrogatepass").decode("unicode_escape")
+        return text.encode("utf-8", "surrogatepass").decode("unicode_escape")
     except Exception:
         return text
-    return decoded
 
 
 def strip_comment(text):
@@ -199,6 +250,28 @@ def strip_comment(text):
 STRING_LITERAL = re.compile(r"""(?P<q>['"])(?P<body>(?:\\.|(?!(?P=q)).)*)(?P=q)""")
 
 
+def shannon(value):
+    """Shannon entropy in bits per character."""
+    if not value:
+        return 0.0
+    counts = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    n = len(value)
+    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+
+
+def looks_random(value):
+    """Cheap guard against flagging ordinary source strings."""
+    if len(value) < ENTROPY_MIN_LEN or not ENTROPY_CHARSET.match(value):
+        return False
+    if PURE_HEX.match(value):
+        return False                      # hashes, commit shas, digests
+    if not (re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
+        return False                      # needs both, or it is just a word
+    return shannon(value) >= ENTROPY_MIN_BITS
+
+
 def literal_map(added):
     """Concatenate every string literal on the added lines, keeping a map back
     to source line numbers so a split literal is attributed to where it starts."""
@@ -221,8 +294,14 @@ def line_at(offsets, lines, pos):
     return lines[i] if i >= 0 else lines[0]
 
 
-def mk(filename, line, rule, value):
-    return {"file": filename, "line": line, "rule": rule, "preview": redact(value)}
+def mk(filename, line, rule, value, severity):
+    return {
+        "file": filename,
+        "line": line,
+        "rule": rule,
+        "severity": severity,
+        "preview": redact(value),
+    }
 
 
 def scan_line(filename, line_no, text, generic=True, normalized=False):
@@ -235,24 +314,31 @@ def scan_line(filename, line_no, text, generic=True, normalized=False):
     never in the source.
     """
     hits = []
-    for name, rx, grp in PATTERN_RULES:
+    for name, severity, rx, grp in PATTERN_RULES:
         if normalized and (rx.flags & re.IGNORECASE):
             continue
         for m in rx.finditer(text):
             value = m.group(grp) if grp else m.group(0)
             if is_allowlisted(value):
                 continue
-            hits.append(mk(filename, line_no, name, value))
+            hits.append(mk(filename, line_no, name, value, severity))
 
     if not generic:
         return hits
 
-    name, rx, grp = GENERIC_RULE
-    for m in rx.finditer(strip_comment(text)):
+    name, severity, rx, grp = GENERIC_RULE
+    code = strip_comment(text)
+    for m in rx.finditer(code):
         value = m.group(grp)
         if is_allowlisted(value):
             continue
-        hits.append(mk(filename, line_no, name, value))
+        hits.append(mk(filename, line_no, name, value, severity))
+
+    for m in STRING_LITERAL.finditer(code):
+        value = m.group("body")
+        if is_allowlisted(value) or not looks_random(value):
+            continue
+        hits.append(mk(filename, line_no, ENTROPY, value, "medium"))
     return hits
 
 
@@ -261,7 +347,7 @@ def scan_joined(filename, offsets, lines, joined, normalized=False):
     if not joined:
         return []
     hits = []
-    for name, rx, grp in PATTERN_RULES:
+    for name, severity, rx, grp in PATTERN_RULES:
         if normalized and (rx.flags & re.IGNORECASE):
             continue
         for m in rx.finditer(joined):
@@ -269,21 +355,22 @@ def scan_joined(filename, offsets, lines, joined, normalized=False):
             if is_allowlisted(value):
                 continue
             start = m.start(grp) if grp else m.start()
-            hits.append(mk(filename, line_at(offsets, lines, start), name, value))
+            hits.append(mk(filename, line_at(offsets, lines, start), name, value, severity))
     return hits
 
 
 def dedupe(findings):
-    """One finding per (file, line, value). A specific rule beats the catch-all.
+    """One finding per (file, line, value). A specific rule beats a heuristic.
 
     The key is case-insensitive so a normalised variant cannot report the same
     value twice under a casing that is not in the file.
     """
+    weak = (GENERIC, ENTROPY)
     best = {}
     for h in findings:
         key = (h["file"], h["line"], h["preview"].lower())
         cur = best.get(key)
-        if cur is None or (cur["rule"] == GENERIC and h["rule"] != GENERIC):
+        if cur is None or (cur["rule"] in weak and h["rule"] not in weak):
             best[key] = h
     return sorted(best.values(), key=lambda h: (h["file"], h["line"], h["rule"]))
 
@@ -333,21 +420,38 @@ def scan_patch(filename, patch):
 
 # --------------------------------------------------------------- reporting
 
-def build_comment(findings, unscannable, pr_url):
+def severity_counts(findings):
+    counts = {k: 0 for k in SEVERITY_ORDER}
+    for f in findings:
+        counts[f["severity"]] += 1
+    return counts
+
+
+def findings_table(findings, limit=50):
+    rows = ["| Severity | File | Line | Rule | Preview (redacted) |",
+            "|---|---|---|---|---|"]
+    for f in findings[:limit]:
+        icon = SEVERITY_ICON.get(f["severity"], "")
+        rows.append(f"| {icon} {f['severity']} | `{f['file']}` | {f['line']} "
+                    f"| {f['rule']} | `{f['preview']}` |")
+    if len(findings) > limit:
+        rows.append(f"| … | | | | and {len(findings) - limit} more |")
+    return rows
+
+
+def build_comment(findings, unscannable, pr_url, blocking=0, threshold="low"):
     lines = [MARKER]
     if not findings:
         lines += ["## ✅ Context Hygiene: resolved", "",
                   "No hardcoded credentials found in the lines this pull request adds."]
     else:
+        counts = severity_counts(findings)
+        summary = " · ".join(f"{counts[s]} {s}"
+                             for s in ("critical", "high", "medium", "low") if counts[s])
         lines += ["## 🔍 Context Hygiene: potential secrets detected", "",
-                  f"Found **{len(findings)}** possible secret(s) in the lines this PR adds.",
-                  "",
-                  "| File | Line | Rule | Preview (redacted) |",
-                  "|---|---|---|---|"]
-        for f in findings[:50]:
-            lines.append(f"| `{f['file']}` | {f['line']} | {f['rule']} | `{f['preview']}` |")
-        if len(findings) > 50:
-            lines.append(f"| … | | | and {len(findings) - 50} more |")
+                  f"Found **{len(findings)}** possible secret(s) in the lines this PR adds ({summary}).",
+                  ""]
+        lines += findings_table(findings)
         lines += [
             "",
             "### How to fix",
@@ -358,6 +462,11 @@ def build_comment(findings, unscannable, pr_url):
             "",
             "> Values above are truncated on purpose. This scanner never prints a secret in full.",
         ]
+        if blocking:
+            lines += ["", f"**{blocking} finding(s) at or above `{threshold}` — this check fails.**"]
+        else:
+            lines += ["", f"No finding meets the `{threshold}` failure threshold, so this check "
+                          "passes. They are still reported."]
 
     if unscannable:
         shown = ", ".join(f"`{n}`" for n in unscannable[:15])
@@ -382,13 +491,59 @@ def build_summary(findings, unscannable, scannable):
         head = "## ✅ Context Hygiene — clean"
     out = [head, "", f"Scanned **{scannable}** changed file(s)."]
     if findings:
-        out += ["", "| File | Line | Rule | Preview (redacted) |", "|---|---|---|---|"]
-        for f in findings[:50]:
-            out.append(f"| `{f['file']}` | {f['line']} | {f['rule']} | `{f['preview']}` |")
+        out += [""] + findings_table(findings)
     if unscannable:
         out += ["", f"**{len(unscannable)} file(s) not scanned** (no diff available): "
-                     + ", ".join(f"`{n}`" for n in unscannable[:15])]
+                    + ", ".join(f"`{n}`" for n in unscannable[:15])]
     return "\n".join(out)
+
+
+def sarif_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def build_sarif(findings):
+    """SARIF 2.1.0 so GitHub code scanning renders these natively."""
+    level = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
+    rules, seen = [], set()
+    for f in findings:
+        rid = sarif_slug(f["rule"])
+        if rid in seen:
+            continue
+        seen.add(rid)
+        rules.append({
+            "id": rid,
+            "name": f["rule"],
+            "shortDescription": {"text": f["rule"]},
+            "defaultConfiguration": {"level": level[f["severity"]]},
+            "helpUri": f"{HOMEPAGE}#how-it-works",
+        })
+    results = []
+    for f in findings:
+        results.append({
+            "ruleId": sarif_slug(f["rule"]),
+            "level": level[f["severity"]],
+            "message": {"text": f"{f['rule']} detected: {f['preview']}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": f["file"]},
+                    "region": {"startLine": max(int(f["line"]), 1)},
+                }
+            }],
+        })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "Context Hygiene",
+                "informationUri": HOMEPAGE,
+                "version": VERSION,
+                "rules": rules,
+            }},
+            "results": results,
+        }],
+    }
 
 
 def write_summary(text):
@@ -400,6 +555,21 @@ def write_summary(text):
             fh.write(text + "\n")
     except OSError:
         pass
+
+
+def write_sarif(findings):
+    """Write SARIF beside the summary. An empty result set is valid SARIF and
+    clears previously reported alerts in the code scanning tab."""
+    path = os.environ.get("INPUT_SARIF", "context-hygiene.sarif")
+    if not path:
+        return None
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(build_sarif(findings), fh, indent=2)
+        return path
+    except OSError as e:
+        print(f"::warning::Could not write SARIF to {path}: {e}")
+        return None
 
 
 # ------------------------------------------------------------------ GitHub
@@ -463,6 +633,11 @@ def main():
     fail_on_findings = os.environ.get("INPUT_FAIL_ON_FINDINGS", "true").lower() != "false"
     fail_on_error = os.environ.get("INPUT_FAIL_ON_ERROR", "true").lower() != "false"
     fail_on_unscanned = os.environ.get("INPUT_FAIL_ON_UNSCANNED", "false").lower() != "false"
+    threshold = os.environ.get("INPUT_FAIL_ON_SEVERITY", "low").lower().strip()
+    if threshold not in SEVERITY_ORDER:
+        print(f"::warning::Unknown fail-on-severity {threshold!r}; falling back to 'low'.")
+        threshold = "low"
+    min_rank = SEVERITY_ORDER[threshold]
 
     def bail(msg):
         print(f"::error::{msg}")
@@ -503,18 +678,28 @@ def main():
     findings, unscannable, skipped = scan_files(files, cfg)
     scannable = len(files) - len(unscannable) - len(skipped)
     pr_url = pr.get("html_url", "")
+    blocking = [f for f in findings if SEVERITY_ORDER[f["severity"]] >= min_rank]
 
-    # Always write the job summary: it works on fork PRs where commenting does not.
+    # Both artefacts are written before any exit, so code scanning and the job
+    # summary stay in sync with the check result.
     write_summary(build_summary(findings, unscannable, scannable))
+    sarif_path = write_sarif(findings)
+    if sarif_path:
+        print(f"SARIF written to {sarif_path}")
 
     if findings:
-        body = build_comment(findings, unscannable, pr_url)
+        body = build_comment(findings, unscannable, pr_url, len(blocking), threshold)
         posted = upsert_comment(repo, number, body, token)
-        print(f"Scanned {scannable} file(s) -> {len(findings)} finding(s). "
-              f"Comment {'updated' if posted else 'FAILED (fork PR or missing permission) — see the job summary'}.")
+        print(f"Scanned {scannable} file(s) -> {len(findings)} finding(s), "
+              f"{len(blocking)} at or above '{threshold}'. Comment "
+              f"{'updated' if posted else 'FAILED (fork PR or missing permission) — see the job summary'}.")
+        blocking_ids = {id(f) for f in blocking}
         for f in findings:
-            print(f"::error file={f['file']},line={f['line']}::{f['rule']} — {f['preview']}")
-        return 1 if fail_on_findings else 0
+            channel = "error" if id(f) in blocking_ids else "notice"
+            print(f"::{channel} file={f['file']},line={f['line']}::{f['rule']} — {f['preview']}")
+        if blocking and fail_on_findings:
+            return 1
+        return 0
 
     # Clean. Clear any previous alarm rather than leaving a stale one behind.
     if find_our_comment(repo, number, token):
