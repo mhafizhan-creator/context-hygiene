@@ -152,9 +152,10 @@ jobs:
   <p>A scanner asking for <code>pull-requests: write</code> should be able to account for itself. These claims are checkable against <code>action/scan.py</code>:</p>
 
   <ul>
-    <li><strong>Standard library only.</strong> Imports are <code>json</code>, <code>os</code>, <code>re</code>, <code>sys</code>, <code>urllib</code>. No third-party package exists.</li>
+    <li><strong>Standard library only.</strong> Imports are <code>bisect</code>, <code>json</code>, <code>os</code>, <code>re</code>, <code>sys</code>, <code>urllib</code>. No third-party package exists.</li>
     <li><strong>One outbound host.</strong> <code>api.github.com</code>, authenticated with your own <code>GITHUB_TOKEN</code>. No telemetry, no licence check, no vendor server.</li>
-    <li><strong>One file read.</strong> <code>GITHUB_EVENT_PATH</code> — the payload the runner already wrote. It does not walk your repository and writes no files.</li>
+    <li><strong>Two paths read, one written.</strong> It reads the event payload the runner already wrote, plus your optional config. It appends to the job summary. It never walks your repository.</li>
+    <li><strong>Fails closed.</strong> If it cannot fetch, parse or see, the check goes red. There is no path where a scan that could not run is reported as passing.</li>
     <li><strong>No shell, no eval.</strong> No <code>subprocess</code>, no <code>eval</code>, no <code>exec</code>, no <code>pickle</code>.</li>
     <li><strong>Your runner, your CPU.</strong> There is no server to leak to, because there is no server.</li>
   </ul>
@@ -168,7 +169,9 @@ jobs:
 
   <ul>
     <li><strong>Regex, not entropy.</strong> It recognises known credential shapes. A random string with no telling name passes.</li>
+    <li><strong>Defeatable by intent.</strong> Splitting a secret across string literals is caught. <em>Computing</em> one at runtime — <code>decrypt(...)</code>, <code>os.popen("echo x|base64 -d")</code> — is invisible to anything that only reads a diff.</li>
     <li><strong>Added lines only.</strong> Historical exposure is a different problem, and this tool deliberately does not try to solve it.</li>
+    <li><strong>Some files cannot be read.</strong> When GitHub omits a diff, the file is named as unreviewed rather than silently passed — but it is still not read.</li>
     <li><strong>Not a replacement for GitHub's native scanning.</strong> Use both. This one's value is that it <em>fails a check</em>, which can block a merge.</li>
     <li><strong>Rotating is the fix.</strong> A credential is compromised the moment it is pushed. Deleting the line is not remediation.</li>
   </ul>

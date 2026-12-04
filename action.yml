@@ -14,6 +14,22 @@ inputs:
     description: Fail the check (blocking merge) when a secret is found.
     required: false
     default: "true"
+  fail-on-error:
+    description: >-
+      Fail the check when the scanner cannot run at all (bad token, API error, no diff).
+      Fail-closed by default: a scan that cannot see must not pass the pull request.
+    required: false
+    default: "true"
+  fail-on-unscanned:
+    description: >-
+      Fail the check when a file has no diff and could not be scanned. Off by default,
+      but those files are always named in the comment and job summary.
+    required: false
+    default: "false"
+  config:
+    description: Path to a JSON config file with `allow` and `skip_files` regex lists.
+    required: false
+    default: ".context-hygiene.json"
 
 runs:
   using: composite
@@ -28,4 +44,7 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_FAIL_ON_UNSCANNED: ${{ inputs.fail-on-unscanned }}
+        INPUT_CONFIG: ${{ inputs.config }}
       run: python "${{ github.action_path }}/action/scan.py"

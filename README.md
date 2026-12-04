@@ -7,10 +7,12 @@ A pull-request secret scanner that runs in GitHub Actions. No pip install, no Do
 **What it does**
 
 - Reads the files a pull request changes and scans **only the added lines**. It will not block you over a secret someone committed in 2019.
-- Matches AWS keys, GitHub tokens, Stripe keys, Slack tokens, Google API keys, private key blocks, JWTs and generic `password = "..."` assignments.
-- **Redacts every match.** The scanner prints `AKIA****2 chars` — a secret scanner that echoes secrets into a PR comment is a liability, not a product.
-- Posts one markdown comment with file, line, rule and a fix procedure. Re-running updates that same comment instead of spamming the thread.
-- **Fails the check** when it finds something, so the merge button is blocked until it is fixed.
+- Matches AWS keys, GitHub tokens, Stripe keys, Slack tokens, Google API keys, private key blocks, JWTs and generic `password = "..."` assignments. Secrets split across string literals or written with `\u` escapes are reassembled before matching.
+- **Redacts every match.** Short values are masked completely; longer ones show at most 6 characters. A secret scanner that echoes secrets into a PR comment is a liability, not a product.
+- **Reports what it could not see.** Files GitHub refuses to diff (binary, generated, very large) are named in the comment and job summary as unreviewed. It does not pretend they were clean.
+- **Stays silent when clean.** No findings means no comment — and any previous findings comment is updated to "resolved" instead of left as a stale alarm.
+- **Fails closed.** If it cannot fetch, parse or see, the check goes red. A scanner that cannot see must not pass a pull request.
+- Posts one markdown comment with file, line, rule and a fix procedure, and always writes the same report to the job summary (which works on fork pull requests, where commenting does not).
 
 ## Install
 
@@ -36,6 +38,34 @@ jobs:
 
 That is the whole installation. No API key, no account.
 
+### Pin to a commit, not to `@v1`
+
+`@v1` is a tag, and tags can move. If you want to be certain that a future
+update cannot change what runs in your repository, pin the action to the exact
+commit:
+
+```yaml
+      - uses: mhafizhan-creator/context-hygiene@<full-commit-sha>
+```
+
+Get the current one with `git ls-remote https://github.com/mhafizhan-creator/context-hygiene refs/tags/v1` — pin the hash it prints, not a shortened copy.
+
+You lose automatic updates in exchange for knowing precisely what runs. For a
+security gate, that trade is usually worth making.
+
+### Configuration (optional)
+
+Copy [`examples/.context-hygiene.json`](examples/.context-hygiene.json) to your
+repository root to suppress a known false positive or skip vendored code:
+
+```json
+{ "allow": ["^tests/fixtures/"], "skip_files": ["^vendor/"] }
+```
+
+Both keys are regular expressions matched against the changed file's path. A
+missing or invalid config is not an error — a broken config should never
+silence the scanner. Full details: [`examples/config-explained.md`](examples/config-explained.md).
+
 ## See it work
 
 Do not take the description on faith — the demo repository has a **real failed run** you can inspect:
@@ -47,12 +77,23 @@ Do not take the description on faith — the demo repository has a **real failed
 
 A secret scanner asking for `pull-requests: write` should be able to account for itself.
 
-- **One file, standard library only.** `action/scan.py` imports `json`, `os`, `re`, `sys`, `urllib`. No pip install, no Docker, no third-party package.
+- **Standard library only.** `action/scan.py` imports `json`, `os`, `re`, `sys`, `bisect`, `urllib`. No pip install, no Docker, no third-party package.
 - **One outbound host.** `api.github.com`, using your workflow's own `GITHUB_TOKEN`. No telemetry, no licence check, no vendor database, no signup.
-- **Never prints a secret.** Findings are masked to `AKIA************LE (20 chars)` in both the comment and the job log.
+- **Two files read, one written.** It reads the event payload GitHub already wrote, plus your optional `.context-hygiene.json`. It writes only to the job summary. It never walks your repository and never modifies your checkout.
+- **Never prints a secret.** Values up to 12 characters are masked completely; longer ones reveal at most 6 characters. Same masking in the comment and the job log.
+- **Fails closed.** If it cannot see, it does not pass the pull request.
 - **Runs on your runner.** Nothing is uploaded to us because there is no "us" — there is no server.
 
 Full factual breakdown: [SECURITY.md](SECURITY.md). It is written to be checked against the source, including the limits.
+
+## Honest limits
+
+- **Regex, not entropy.** It recognises known credential shapes. A random string with no telling name passes.
+- **Defeatable by intent.** Assembling a value at runtime — `decrypt(...)`, `os.popen("echo x|base64 -d")`, a value fetched from a remote config — is invisible to anything that only reads a diff. Splitting a secret across string literals is caught; computing one is not.
+- **Added lines only.** Historical exposure is a different problem, and this tool deliberately does not try to solve it.
+- **Some files cannot be read.** When GitHub omits a diff, the file is named as unreviewed rather than silently passed — but it is still not read.
+- **Not a replacement for GitHub's native scanning.** Use both. This one's value is that it *fails a check*, which can block a merge.
+- **Rotating is the fix.** A credential is compromised the moment it is pushed. Deleting the line is not remediation.
 
 ## Pricing
 

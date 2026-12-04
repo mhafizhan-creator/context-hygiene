@@ -9,8 +9,13 @@ Reads the PR's changed files from the GitHub API, scans ONLY the added lines
 match so the scanner itself never leaks the secret into the PR comment, then
 posts (or updates) a single markdown comment on the PR.
 
+Fails CLOSED. If it cannot fetch, cannot parse, or cannot see a file, it says
+so and the check goes red. A scanner that cannot see must not report that
+there is nothing to see.
+
 Exit code 1 when findings exist -> the required check fails -> merge blocked.
 """
+import bisect
 import json
 import os
 import re
@@ -20,28 +25,85 @@ import urllib.request
 
 MARKER = "<!-- context-hygiene:v1 -->"
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+CONFIG_FILE = ".context-hygiene.json"
 
-# (name, regex, capture group holding the secret)
-RULES = [
-    ("AWS Access Key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), 0),
+GENERIC = "Hardcoded Credential"
+
+# Rules that match a credential shape anywhere in the text. These also run over
+# reassembled string literals, so `"AKIA" + "IOSFODNN7EXAMPLE"` is caught.
+# Boundaries use a lookbehind rather than \b, because a secret split across
+# literals joins with no word boundary between the fragments.
+PATTERN_RULES = [
+    ("AWS Access Key ID", re.compile(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}"), 0),
     ("AWS Secret Access Key", re.compile(r"(?i)aws_?secret_?access_?key\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})"), 1),
-    ("GitHub Token", re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{36,})\b"), 1),
-    ("Stripe Secret Key", re.compile(r"\b(sk_(?:live|test)_[A-Za-z0-9]{24,})\b"), 1),
-    ("Slack Token", re.compile(r"\b(xox[baprs]-[A-Za-z0-9-]{10,})\b"), 1),
-    ("Google API Key", re.compile(r"\b(AIza[0-9A-Za-z\-_]{35})\b"), 1),
+    ("GitHub Token", re.compile(r"(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,})"), 1),
+    ("Stripe Secret Key", re.compile(r"(?<![A-Za-z0-9_])(sk_(?:live|test)_[A-Za-z0-9]{24,})"), 1),
+    ("Slack Token", re.compile(r"(?<![A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9-]{10,})"), 1),
+    ("Google API Key", re.compile(r"(?<![A-Za-z0-9_])(AIza[0-9A-Za-z\-_]{35})"), 1),
     ("Private Key Block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"), 0),
-    ("JSON Web Token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), 0),
-    ("Hardcoded Credential", re.compile(
-        r"(?i)[A-Za-z0-9_]*(?:api[_-]?key|apikey|secret|password|passwd|token|credential)"
-        r"[A-Za-z0-9_]*\s*[:=]\s*['\"]?([A-Za-z0-9_\-/+.!#$%^&*@~?]{12,})"), 1),
+    ("JSON Web Token", re.compile(r"(?<![A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"), 1),
 ]
 
-# Values that look like secrets but are placeholders / test fixtures.
+# Needs identifier context, so it runs per line and NOT over reassembled literals.
+# The value charset excludes quotes and newlines only, so passwords containing
+# spaces or parentheses are still matched.
+GENERIC_RULE = (GENERIC, re.compile(
+    r"(?i)[A-Za-z0-9_]*(?:api[_-]?key|apikey|secret|password|passwd|token|credential)"
+    r"[A-Za-z0-9_]*\s*[:=]\s*['\"]?([^'\"\n\r]{12,})"), 1)
+
+# Values that look like secrets but are placeholders / test fixtures / references.
 ALLOW = re.compile(
-    r"(?i)^(?:\$\{?[A-Z_]+\}?|<[^>]+>|x{4,}|\*{3,}|changeme|placeholder|example|dummy|"
+    r"(?i)^(?:<[^>]+>|x{4,}|\*{3,}|changeme|placeholder|example|dummy|"
     r"sample|redacted|your[_-]?\w*|todo|none|null|true|false|test[_-]?\w*)$"
 )
-SKIP_EXT = (".md", ".txt", ".rst", ".lock", ".min.js", ".map", ".svg", ".png", ".jpg", ".gif")
+ALLOW_VAR = re.compile(
+    r"^(?:\$\{[A-Za-z_][\w.]*\}"     # ${VAR}
+    r"|\$\{\{[A-Za-z_][\w.]*\}\}"    # ${{VAR}}
+    r"|\{\{[A-Za-z_][\w.]*\}\}"      # {{VAR}}
+    r"|\$[A-Za-z_][\w.]*"            # $VAR
+    r"|%[A-Za-z_][\w.]*%)$"          # %VAR%
+)
+# Code, not a literal: password = os.environ.get("X") / getpass() / str(...)
+CODEY = re.compile(r"^\s*(?:[A-Za-z_][\w.]*\s*\(|os\.|sys\.|process\.|settings\.|config\.|env\.)")
+
+SKIP_EXT = (
+    ".lock", ".min.js", ".min.css", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif",
+    ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".7z", ".woff", ".woff2", ".ttf",
+    ".eot", ".mp4", ".mp3", ".wav", ".db", ".sqlite", ".pyc", ".so", ".dll", ".exe",
+)
+
+
+def compile_patterns(names):
+    out = []
+    for n in names:
+        try:
+            out.append(re.compile(str(n)))
+        except re.error:
+            print(f"::warning::Ignoring invalid config pattern: {n!r}")
+    return out
+
+
+def load_config():
+    """Read `.context-hygiene.json` from the checkout, if the repo has one.
+
+    {
+      "allow":      ["^tests/fixtures/"],   // regex on file path -> finding dropped
+      "skip_files": ["^vendor/"]            // regex on file path -> file not scanned
+    }
+    """
+    cfg = {"allow": [], "skip_files": [], "path": None}
+    path = os.environ.get("INPUT_CONFIG") or CONFIG_FILE
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return cfg
+    if not isinstance(data, dict):
+        return cfg
+    cfg["path"] = path
+    cfg["allow"] = compile_patterns(data.get("allow") or [])
+    cfg["skip_files"] = compile_patterns(data.get("skip_files") or [])
+    return cfg
 
 
 def api(method, path, payload=None, token=None):
@@ -62,35 +124,166 @@ def api(method, path, payload=None, token=None):
             return r.status, json.loads(body)
     except urllib.error.HTTPError as e:
         return e.code, {"message": e.read().decode()[:300]}
-    except Exception as e:  # network wobble should not fail the build silently
+    except Exception as e:
         return 0, {"message": str(e)}
 
 
 def redact(value):
-    """Never echo the secret we found. That would be our own bug."""
+    """Never echo the secret we found. That would be our own bug.
+
+    Short values are fully masked: revealing 6 of 9 characters is not redaction.
+    """
     v = value.strip()
-    if len(v) <= 8:
-        return "*" * len(v)
-    return f"{v[:4]}{'*' * min(len(v) - 6, 12)}{v[-2:]} ({len(v)} chars)"
+    n = len(v)
+    if n <= 12:
+        return f"{'*' * n} ({n} chars)"
+    if n < 20:
+        return f"{v[:2]}{'*' * (n - 2)} ({n} chars)"
+    return f"{v[:4]}{'*' * min(n - 6, 12)}{v[-2:]} ({n} chars)"
 
 
 def is_allowlisted(value):
     v = value.strip().strip("'\"")
-    if not v or v.lower() in {"password", "secret", "token", "credential"}:
+    if not v or v.lower() in {"password", "secret", "token", "credential", "api_key", "apikey"}:
         return True
-    # Code, not a literal: password = os.environ.get("X") / getpass() / str(...)
-    if "(" in v or ")" in v:
+    if ALLOW_VAR.match(v):
         return True
-    if v.lower().startswith(("os.", "sys.", "process.", "env.", "settings.", "config.")):
+    if CODEY.match(v):
         return True
     return bool(ALLOW.match(v))
 
 
+def unescape(text):
+    r"""Decode \uXXXX / \xNN escapes so obfuscated literals are still matched."""
+    if "\\" not in text:
+        return text
+    try:
+        decoded = text.encode("utf-8", "surrogatepass").decode("unicode_escape")
+    except Exception:
+        return text
+    return decoded
+
+
+def strip_comment(text):
+    """Remove a trailing comment, ignoring markers inside string literals."""
+    out = []
+    quote = None
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                out.append(ch)
+                i += 1
+                if i < n:
+                    out.append(text[i])
+                    i += 1
+                continue
+            if ch == quote:
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" or text.startswith("//", i) or text.startswith("/*", i) or text.startswith("<!--", i):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+STRING_LITERAL = re.compile(r"""(?P<q>['"])(?P<body>(?:\\.|(?!(?P=q)).)*)(?P=q)""")
+
+
+def literal_map(added):
+    """Concatenate every string literal on the added lines, keeping a map back
+    to source line numbers so a split literal is attributed to where it starts."""
+    bodies, offsets, lines = [], [], []
+    pos = 0
+    for line_no, text in added:
+        for m in STRING_LITERAL.finditer(text):
+            body = m.group("body")
+            bodies.append(body)
+            offsets.append(pos)
+            lines.append(line_no)
+            pos += len(body)
+    return "".join(bodies), offsets, lines
+
+
+def line_at(offsets, lines, pos):
+    if not offsets:
+        return 0
+    i = bisect.bisect_right(offsets, pos) - 1
+    return lines[i] if i >= 0 else lines[0]
+
+
+def mk(filename, line, rule, value):
+    return {"file": filename, "line": line, "rule": rule, "preview": redact(value)}
+
+
+def scan_line(filename, line_no, text, generic=True):
+    """Run every rule against one added line.
+
+    `generic=False` for normalised (uppercased/decoded) variants of the line:
+    the catch-all rule would otherwise report a value that does not literally
+    exist in the file.
+    """
+    hits = []
+    for name, rx, grp in PATTERN_RULES:
+        for m in rx.finditer(text):
+            value = m.group(grp) if grp else m.group(0)
+            if is_allowlisted(value):
+                continue
+            hits.append(mk(filename, line_no, name, value))
+
+    if not generic:
+        return hits
+
+    name, rx, grp = GENERIC_RULE
+    for m in rx.finditer(strip_comment(text)):
+        value = m.group(grp)
+        if is_allowlisted(value):
+            continue
+        hits.append(mk(filename, line_no, name, value))
+    return hits
+
+
+def scan_joined(filename, offsets, lines, joined):
+    """Run the shape rules over reassembled string literals."""
+    if not joined:
+        return []
+    hits = []
+    for name, rx, grp in PATTERN_RULES:
+        for m in rx.finditer(joined):
+            value = m.group(grp) if grp else m.group(0)
+            if is_allowlisted(value):
+                continue
+            start = m.start(grp) if grp else m.start()
+            hits.append(mk(filename, line_at(offsets, lines, start), name, value))
+    return hits
+
+
+def dedupe(findings):
+    """One finding per (file, line, value). A specific rule beats the catch-all."""
+    best = {}
+    for h in findings:
+        key = (h["file"], h["line"], h["preview"])
+        cur = best.get(key)
+        if cur is None or (cur["rule"] == GENERIC and h["rule"] != GENERIC):
+            best[key] = h
+    return sorted(best.values(), key=lambda h: (h["file"], h["line"], h["rule"]))
+
+
 def scan_patch(filename, patch):
     """Return findings for the ADDED lines of one file's unified diff."""
-    if filename.endswith(SKIP_EXT):
+    if filename.lower().endswith(SKIP_EXT):
         return []
     findings = []
+    added = []
     new_line = 0
     for raw in patch.splitlines():
         if raw.startswith("@@"):
@@ -101,72 +294,146 @@ def scan_patch(filename, patch):
             continue
         if raw.startswith("+"):
             text = raw[1:]
-            hits = []
-            for name, rx, grp in RULES:
-                for m in rx.finditer(text):
-                    value = m.group(grp) if grp else m.group(0)
-                    if is_allowlisted(value):
-                        continue
-                    hits.append({
-                        "file": filename,
-                        "line": new_line,
-                        "rule": name,
-                        "preview": redact(value),
-                    })
-            # One finding per line: a specific rule (AWS/Stripe/...) beats the
-            # generic catch-all, otherwise every AWS key reports twice.
-            if len(hits) > 1:
-                specific = [h for h in hits if h["rule"] != "Hardcoded Credential"]
-                if specific:
-                    hits = specific[:1]
-            findings.extend(hits[:1])
+            added.append((new_line, text))
+            findings.extend(scan_line(filename, new_line, text))
+            for candidate in {unescape(text), text.upper()}:
+                findings.extend(scan_line(filename, new_line, candidate, generic=False))
             new_line += 1
         elif raw.startswith("-"):
             continue
         else:
             new_line += 1
-    return findings
+
+    joined, offsets, lines = literal_map(added)
+    for candidate in {joined, unescape(joined), joined.upper()}:
+        findings.extend(scan_joined(filename, offsets, lines, candidate))
+
+    return dedupe(findings)
 
 
-def build_comment(findings, pr_url):
-    lines = [MARKER, "## 🔍 Context Hygiene: potential secrets detected", ""]
+# --------------------------------------------------------------- reporting
+
+def build_comment(findings, unscannable, pr_url):
+    lines = [MARKER]
     if not findings:
-        lines.append("No hardcoded credentials found in the added lines of this pull request.")
-        lines.append("")
-        lines.append("<sub>Context Hygiene · stdlib-only scanner</sub>")
-        return "\n".join(lines)
+        lines += ["## ✅ Context Hygiene: resolved", "",
+                  "No hardcoded credentials found in the lines this pull request adds."]
+    else:
+        lines += ["## 🔍 Context Hygiene: potential secrets detected", "",
+                  f"Found **{len(findings)}** possible secret(s) in the lines this PR adds.",
+                  "",
+                  "| File | Line | Rule | Preview (redacted) |",
+                  "|---|---|---|---|"]
+        for f in findings[:50]:
+            lines.append(f"| `{f['file']}` | {f['line']} | {f['rule']} | `{f['preview']}` |")
+        if len(findings) > 50:
+            lines.append(f"| … | | | and {len(findings) - 50} more |")
+        lines += [
+            "",
+            "### How to fix",
+            "1. **Revoke the credential now.** It is in the git history the moment this PR was pushed.",
+            "2. Move the value to a repository secret: `Settings → Secrets and variables → Actions`.",
+            "3. Reference it in code as an environment variable, never a literal.",
+            "4. If the file was committed by mistake, remove it from the index and rotate again.",
+            "",
+            "> Values above are truncated on purpose. This scanner never prints a secret in full.",
+        ]
 
-    lines.append(f"Found **{len(findings)}** possible secret(s) in the lines this PR adds.")
-    lines.append("")
-    lines.append("| File | Line | Rule | Preview (redacted) |")
-    lines.append("|---|---|---|---|")
-    for f in findings[:50]:
-        lines.append(f"| `{f['file']}` | {f['line']} | {f['rule']} | `{f['preview']}` |")
-    if len(findings) > 50:
-        lines.append(f"| … | | | and {len(findings) - 50} more |")
-    lines.append("")
-    lines.append("### How to fix")
-    lines.append("1. **Revoke the credential now.** It is in the git history the moment this PR was pushed.")
-    lines.append("2. Move the value to a repository secret: `Settings → Secrets and variables → Actions`.")
-    lines.append("3. Reference it in code as an environment variable, never a literal.")
-    lines.append("4. If the file was committed by mistake, remove it from the index and rotate again.")
-    lines.append("")
-    lines.append("> Values above are truncated on purpose. This scanner never prints a secret in full.")
-    lines.append("")
-    lines.append("<sub>Context Hygiene · blocking check · re-run after fixing to clear</sub>")
+    if unscannable:
+        shown = ", ".join(f"`{n}`" for n in unscannable[:15])
+        more = f" and {len(unscannable) - 15} more" if len(unscannable) > 15 else ""
+        lines += [
+            "",
+            f"> ⚠️ **{len(unscannable)} file(s) could not be diffed and were NOT scanned:** {shown}{more}.",
+            "> GitHub omits the diff for binary, generated or very large files. "
+            "Treat those files as unreviewed.",
+        ]
+
+    lines += ["", "<sub>Context Hygiene · stdlib-only scanner · blocking check</sub>"]
     return "\n".join(lines)
 
 
-def upsert_comment(repo, number, body, token):
-    """Update our previous comment if present, else create one."""
+def build_summary(findings, unscannable, scannable):
+    if findings:
+        head = f"## 🔍 Context Hygiene — **{len(findings)} finding(s)**"
+    elif unscannable:
+        head = "## ⚠️ Context Hygiene — clean, with blind spots"
+    else:
+        head = "## ✅ Context Hygiene — clean"
+    out = [head, "", f"Scanned **{scannable}** changed file(s)."]
+    if findings:
+        out += ["", "| File | Line | Rule | Preview (redacted) |", "|---|---|---|---|"]
+        for f in findings[:50]:
+            out.append(f"| `{f['file']}` | {f['line']} | {f['rule']} | `{f['preview']}` |")
+    if unscannable:
+        out += ["", f"**{len(unscannable)} file(s) not scanned** (no diff available): "
+                     + ", ".join(f"`{n}`" for n in unscannable[:15])]
+    return "\n".join(out)
+
+
+def write_summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------ GitHub
+
+def find_our_comment(repo, number, token):
     status, comments = api("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100", token=token)
     if status == 200 and isinstance(comments, list):
         for c in comments:
             if MARKER in (c.get("body") or ""):
-                s, _ = api("PATCH", f"/repos/{repo}/issues/comments/{c['id']}", {"body": body}, token)
-                return s in (200, 201)
+                return c.get("id")
+    return None
+
+
+def upsert_comment(repo, number, body, token):
+    """Update our previous comment if present, else create one."""
+    cid = find_our_comment(repo, number, token)
+    if cid:
+        s, _ = api("PATCH", f"/repos/{repo}/issues/comments/{cid}", {"body": body}, token)
+        return s in (200, 201)
     s, _ = api("POST", f"/repos/{repo}/issues/{number}/comments", {"body": body}, token)
     return s in (200, 201)
+
+
+def list_pr_files(repo, number, token):
+    """Return (files, error). Follows pagination; GitHub caps a PR at ~3000 files."""
+    files = []
+    for page in range(1, 31):
+        status, body = api("GET", f"/repos/{repo}/pulls/{number}/files?per_page=100&page={page}", token=token)
+        if status != 200 or not isinstance(body, list):
+            msg = body.get("message") if isinstance(body, dict) else "unexpected response"
+            return None, f"HTTP {status}: {msg}"
+        files.extend(body)
+        if len(body) < 100:
+            return files, None
+    return files, None
+
+
+def scan_files(entries, cfg):
+    """Scan GitHub PR-file entries. Returns (findings, unscannable, skipped)."""
+    findings, unscannable, skipped = [], [], []
+    for f in entries:
+        name = f.get("filename", "?")
+        if any(p.search(name) for p in cfg["skip_files"]):
+            skipped.append(name)
+            continue
+        patch = f.get("patch")
+        if not patch:
+            unscannable.append(name)
+            continue
+        findings.extend(scan_patch(name, patch))
+
+    if cfg["allow"]:
+        findings = [x for x in findings if not any(p.search(x["file"]) for p in cfg["allow"])]
+    return findings, unscannable, skipped
 
 
 def main():
@@ -174,45 +441,71 @@ def main():
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     repo = os.environ.get("GITHUB_REPOSITORY")
     fail_on_findings = os.environ.get("INPUT_FAIL_ON_FINDINGS", "true").lower() != "false"
+    fail_on_error = os.environ.get("INPUT_FAIL_ON_ERROR", "true").lower() != "false"
+    fail_on_unscanned = os.environ.get("INPUT_FAIL_ON_UNSCANNED", "false").lower() != "false"
+
+    def bail(msg):
+        print(f"::error::{msg}")
+        write_summary(
+            "## ❌ Context Hygiene — could not scan\n\n"
+            f"{msg}\n\n"
+            "This check **fails closed**: it cannot confirm this pull request is clean, "
+            "so it does not pass it."
+        )
+        return 1 if fail_on_error else 0
 
     if not event_path or not os.path.exists(event_path):
-        print("::error::No GITHUB_EVENT_PATH — this action must run on a pull_request event.")
-        return 0
-
-    with open(event_path, encoding="utf-8") as fh:
-        event = json.load(fh)
+        return bail("No GITHUB_EVENT_PATH. This action must run on a pull_request event.")
+    try:
+        with open(event_path, encoding="utf-8") as fh:
+            event = json.load(fh)
+    except (OSError, ValueError) as e:
+        return bail(f"Could not read the event payload: {e}")
 
     pr = event.get("pull_request") or {}
     number = pr.get("number") or event.get("number")
-    if not number:
-        print("::notice::No pull request in event payload — nothing to scan.")
-        return 0
     if not repo:
         repo = (event.get("repository") or {}).get("full_name", "")
     if not repo or not token:
-        print("::error::GITHUB_REPOSITORY and GITHUB_TOKEN are required.")
-        return 0
+        return bail("GITHUB_REPOSITORY and GITHUB_TOKEN are required to read the diff.")
+    if not number:
+        return bail("No pull request number in the event payload — nothing to scan.")
 
-    status, files = api("GET", f"/repos/{repo}/pulls/{number}/files?per_page=100", token=token)
-    if status != 200 or not isinstance(files, list):
-        print(f"::error::Could not list PR files (HTTP {status}): {files.get('message')}")
-        return 0
+    files, err = list_pr_files(repo, number, token)
+    if err or not isinstance(files, list):
+        return bail(f"Could not list the pull request files: {err or 'unknown error'}")
 
-    findings = []
-    for f in files:
-        patch = f.get("patch")
-        if patch:
-            findings.extend(scan_patch(f.get("filename", "?"), patch))
+    cfg = load_config()
+    if cfg["path"]:
+        print(f"Loaded config {cfg['path']}: {len(cfg['allow'])} allow, "
+              f"{len(cfg['skip_files'])} skip_files pattern(s).")
 
-    body = build_comment(findings, pr.get("html_url", ""))
-    posted = upsert_comment(repo, number, body, token)
-    print(f"Scanned {len(files)} changed file(s) -> {len(findings)} finding(s). Comment {'updated' if posted else 'FAILED'}.")
+    findings, unscannable, skipped = scan_files(files, cfg)
+    scannable = len(files) - len(unscannable) - len(skipped)
+    pr_url = pr.get("html_url", "")
 
-    for f in findings:
-        print(f"::error file={f['file']},line={f['line']}::{f['rule']} — {f['preview']}")
+    # Always write the job summary: it works on fork PRs where commenting does not.
+    write_summary(build_summary(findings, unscannable, scannable))
 
-    if findings and fail_on_findings:
-        return 1
+    if findings:
+        body = build_comment(findings, unscannable, pr_url)
+        posted = upsert_comment(repo, number, body, token)
+        print(f"Scanned {scannable} file(s) -> {len(findings)} finding(s). "
+              f"Comment {'updated' if posted else 'FAILED (fork PR or missing permission) — see the job summary'}.")
+        for f in findings:
+            print(f"::error file={f['file']},line={f['line']}::{f['rule']} — {f['preview']}")
+        return 1 if fail_on_findings else 0
+
+    # Clean. Clear any previous alarm rather than leaving a stale one behind.
+    if find_our_comment(repo, number, token):
+        upsert_comment(repo, number, build_comment([], unscannable, pr_url), token)
+        print("Previous findings comment marked resolved.")
+    print(f"Scanned {scannable} file(s) -> no findings.")
+
+    if unscannable:
+        print(f"::warning::{len(unscannable)} file(s) had no diff and were NOT scanned: "
+              + ", ".join(unscannable[:15]))
+        return 1 if fail_on_unscanned else 0
     return 0
 
 

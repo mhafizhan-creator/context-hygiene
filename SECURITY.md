@@ -7,13 +7,14 @@ prove what it touches. This document is a factual description of the code in
 ## The whole dependency list
 
 ```
-json, os, re, sys, urllib.error, urllib.request
+bisect, json, os, re, sys, urllib.error, urllib.request
 ```
 
 All Python standard library. There is no `requirements.txt`, no `pip install`,
 no third-party package, no Docker image, and nothing is downloaded at runtime
 except the `actions/setup-python` toolchain that GitHub hosts.
 
+`bisect` is used for line-number arithmetic when reassembling string literals.
 `urllib` is used for exactly one purpose: talking to the GitHub REST API.
 
 ## Outbound network
@@ -43,15 +44,32 @@ repository is transmitted anywhere except to GitHub, by GitHub, on your runner.
 
 ## Filesystem
 
-The scanner opens exactly **one** file:
+The scanner reads **two** paths and writes **one**.
 
-```
-GITHUB_EVENT_PATH
-```
+| Path | Mode | Why |
+|---|---|---|
+| `GITHUB_EVENT_PATH` | read | the JSON event payload the Actions runner already wrote to disk |
+| `.context-hygiene.json` | read (optional) | your own allow/skip configuration, if you added one |
+| `$GITHUB_STEP_SUMMARY` | append | the report, so a fork PR still gets one |
 
-That is the JSON event payload the Actions runner already wrote to disk. The
-diff itself arrives in the HTTP response — the scanner does not walk your
-working tree, does not read your config files, and does not write any file.
+The diff itself arrives in the HTTP response. The scanner does **not** walk your
+working tree, does not read your source files, and never modifies your checkout.
+Its only write is appending to the job summary file that GitHub provides for
+exactly that purpose.
+
+If `.context-hygiene.json` is absent, malformed, or contains an invalid regular
+expression, the scanner continues with that pattern ignored and says so in the
+log. A broken config cannot silence it.
+
+## Fails closed
+
+Every path where the scanner cannot do its job returns exit code 1 — a missing
+event payload, an unusable token, a failed API call, a payload with no pull
+request number. There is no code path where a scan that could not run is
+reported as passing.
+
+The `fail-on-error` input (default `true`) exists so a team can opt out for
+their own reasons. The default is deliberately not that.
 
 ## Capabilities it does not have
 
@@ -78,22 +96,38 @@ check — it just cannot leave a comment. That is a safe degraded mode.
 
 ## What it does with a secret it finds
 
-It **never prints it**. Matches are masked to the first four and last two
-characters:
+It **never prints it**. Masking scales with the length of the value, because
+revealing six of nine characters is not redaction:
+
+| Value length | Shown |
+|---|---|
+| 12 or fewer | nothing — `********* (9 chars)` |
+| 13–19 | first 2 characters |
+| 20 or more | first 4 and last 2 |
 
 ```
 AKIA************LE (20 chars)
 ```
 
-That output goes into the PR comment and the job log. The reasoning is simple:
-a secret scanner that echoes secrets into a comment has created the breach it
-was hired to prevent. Both the comment body and the `::error` annotations use
-the same masked value.
+That output goes into the PR comment, the job log and the job summary. The
+reasoning is simple: a secret scanner that echoes secrets into a comment has
+created the breach it was hired to prevent.
+
+The masked form is all you ever see. There is no verbose mode, no debug flag
+and no environment variable that prints a match in full.
 
 ## Limits, stated honestly
 
 - **Regex, not entropy analysis.** It matches known credential *shapes*. A
   high-entropy random string with no recognisable key name will pass.
+- **Literal obfuscation is partly covered.** A secret split across string
+  literals, written with `\uXXXX` escapes, or upper-cased to hide the prefix, is
+  reassembled before matching. A secret *computed* at runtime — `decrypt(...)`,
+  `os.popen("echo x|base64 -d")`, a value read from a remote config — is
+  invisible to anything that only reads a diff.
+- **Files without a diff are not read.** Binary, generated and very large files
+  have no patch for the scanner to work from. They are named in the report as
+  unreviewed rather than silently passed, but they are still not read.
 - **Added lines only.** It intentionally does not fail a PR for a secret that
   already existed on the base branch — that would block every pull request in a
   legacy repository on day one. Historical exposure is a different job.

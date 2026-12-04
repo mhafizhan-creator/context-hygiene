@@ -1,0 +1,15 @@
+{
+  "_comment": "Copy to the root of your repository as .context-hygiene.json. Both keys are lists of Python regular expressions matched against the changed file's path.",
+
+  "allow": [
+    "^tests/fixtures/",
+    "^docs/examples/",
+    "^benchmarks/keys\\.txt$"
+  ],
+
+  "skip_files": [
+    "^vendor/",
+    "^node_modules/",
+    "\\.snap$"
+  ]
+}
