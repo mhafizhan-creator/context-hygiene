@@ -1,5 +1,6 @@
 name: Context Hygiene — Secret Scanner
 description: Block pull requests that introduce hardcoded secrets. Comments a redacted fix report.
+author: Muhammad Hafizhan
 
 branding:
   icon: shield

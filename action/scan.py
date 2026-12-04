@@ -29,7 +29,7 @@ import urllib.request
 MARKER = "<!-- context-hygiene:v1 -->"
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 CONFIG_FILE = ".context-hygiene.json"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 HOMEPAGE = "https://github.com/mhafizhan-creator/context-hygiene"
 
 GENERIC = "Hardcoded Credential"
