@@ -84,7 +84,8 @@
     merge button is blocked until someone rotates the key.
   </p>
 
-  <a class="cta" href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">See a real blocked PR</a>
+  <a class="cta" href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/2">See a real blocked PR</a>
+  <a class="cta ghost" href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">See one that was fixed</a>
   <a class="cta ghost" href="https://github.com/mhafizhan-creator/context-hygiene">Read the source</a>
 
   <h2 id="how">How it works</h2>
@@ -133,7 +134,7 @@ jobs:
   <h2>What it caught, verbatim</h2>
 
   <div class="evidence">
-    <pre><code>Scanned 1 changed file(s) -&gt; 3 finding(s). Comment updated.
+    <pre><code>Scanned 1 file(s) -&gt; 3 finding(s). Comment updated.
 
 <span class="red">##[error]</span> AWS Access Key ID — AKIA************LE (20 chars)
 <span class="red">##[error]</span> AWS Secret Access Key — wJal************EY (40 chars)
@@ -142,9 +143,16 @@ jobs:
   </div>
 
   <p>
-    That is not a mock-up. It is the log from
-    <a href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">pull request #1</a>
-    in the demo repository, which is red right now and cannot be merged.
+    That is not a mock-up. It is the log from the run on
+    <a href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1">pull request #1</a>,
+    which blocked the merge until the credentials were moved into environment variables.
+    That pull request is green now, and its comment was rewritten to say
+    <strong>resolved</strong> — the whole lifecycle, red to green, is visible in the thread.
+  </p>
+
+  <p>
+    <a href="https://github.com/mhafizhan-creator/context-hygiene-demo/pull/2">Pull request #2</a>
+    is red right now and stays that way, so there is always a blocked check to look at.
   </p>
 
   <h2 id="trust">Trust, stated as facts</h2>

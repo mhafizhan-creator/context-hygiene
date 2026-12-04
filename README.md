@@ -1,6 +1,6 @@
 # Context Hygiene
 
-**[mhafizhan-creator.github.io/context-hygiene](https://mhafizhan-creator.github.io/context-hygiene/)** · [see a real blocked PR](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1)
+**[mhafizhan-creator.github.io/context-hygiene](https://mhafizhan-creator.github.io/context-hygiene/)** · [see a real blocked PR](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/2)
 
 A pull-request secret scanner that runs in GitHub Actions. No pip install, no Docker build, no 40-second startup — it reads the PR diff and finishes in about two seconds.
 
@@ -68,10 +68,12 @@ silence the scanner. Full details: [`examples/config-explained.md`](examples/con
 
 ## See it work
 
-Do not take the description on faith — the demo repository has a **real failed run** you can inspect:
+Do not take the description on faith — the demo repository holds real runs you can inspect:
 
-- [Blocked pull request](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1) — the check is red, the merge is blocked
-- [The comment it posted](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1#issuecomment) — redacted findings and the fix procedure
+- [**Pull request #2**](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/2) — **red right now**, blocked on purpose, with the comment it posted
+- [Pull request #1](https://github.com/mhafizhan-creator/context-hygiene-demo/pull/1) — blocked, then fixed, then green; its comment was rewritten to say **resolved** instead of being left as a stale alarm
+
+The red-to-green transition on #1 is the whole product in one thread.
 
 ## Trust
 
