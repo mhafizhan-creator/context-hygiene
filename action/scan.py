@@ -225,15 +225,19 @@ def mk(filename, line, rule, value):
     return {"file": filename, "line": line, "rule": rule, "preview": redact(value)}
 
 
-def scan_line(filename, line_no, text, generic=True):
+def scan_line(filename, line_no, text, generic=True, normalized=False):
     """Run every rule against one added line.
 
     `generic=False` for normalised (uppercased/decoded) variants of the line:
     the catch-all rule would otherwise report a value that does not literally
-    exist in the file.
+    exist in the file. `normalized=True` additionally skips case-insensitive
+    rules, which would match the same secret again and report a casing that was
+    never in the source.
     """
     hits = []
     for name, rx, grp in PATTERN_RULES:
+        if normalized and (rx.flags & re.IGNORECASE):
+            continue
         for m in rx.finditer(text):
             value = m.group(grp) if grp else m.group(0)
             if is_allowlisted(value):
@@ -252,12 +256,14 @@ def scan_line(filename, line_no, text, generic=True):
     return hits
 
 
-def scan_joined(filename, offsets, lines, joined):
+def scan_joined(filename, offsets, lines, joined, normalized=False):
     """Run the shape rules over reassembled string literals."""
     if not joined:
         return []
     hits = []
     for name, rx, grp in PATTERN_RULES:
+        if normalized and (rx.flags & re.IGNORECASE):
+            continue
         for m in rx.finditer(joined):
             value = m.group(grp) if grp else m.group(0)
             if is_allowlisted(value):
@@ -268,10 +274,14 @@ def scan_joined(filename, offsets, lines, joined):
 
 
 def dedupe(findings):
-    """One finding per (file, line, value). A specific rule beats the catch-all."""
+    """One finding per (file, line, value). A specific rule beats the catch-all.
+
+    The key is case-insensitive so a normalised variant cannot report the same
+    value twice under a casing that is not in the file.
+    """
     best = {}
     for h in findings:
-        key = (h["file"], h["line"], h["preview"])
+        key = (h["file"], h["line"], h["preview"].lower())
         cur = best.get(key)
         if cur is None or (cur["rule"] == GENERIC and h["rule"] != GENERIC):
             best[key] = h
@@ -296,8 +306,12 @@ def scan_patch(filename, patch):
             text = raw[1:]
             added.append((new_line, text))
             findings.extend(scan_line(filename, new_line, text))
-            for candidate in {unescape(text), text.upper()}:
-                findings.extend(scan_line(filename, new_line, candidate, generic=False))
+            dec = unescape(text)
+            if dec != text:
+                findings.extend(scan_line(filename, new_line, dec, generic=False))
+            up = text.upper()
+            if up != text:
+                findings.extend(scan_line(filename, new_line, up, generic=False, normalized=True))
             new_line += 1
         elif raw.startswith("-"):
             continue
@@ -305,8 +319,14 @@ def scan_patch(filename, patch):
             new_line += 1
 
     joined, offsets, lines = literal_map(added)
-    for candidate in {joined, unescape(joined), joined.upper()}:
-        findings.extend(scan_joined(filename, offsets, lines, candidate))
+    if joined:
+        findings.extend(scan_joined(filename, offsets, lines, joined))
+        dec = unescape(joined)
+        if dec != joined:
+            findings.extend(scan_joined(filename, offsets, lines, dec))
+        up = joined.upper()
+        if up != joined:
+            findings.extend(scan_joined(filename, offsets, lines, up, normalized=True))
 
     return dedupe(findings)
 

@@ -203,6 +203,21 @@ else:
     check("bail writes a fail-closed job summary", False, "summary file not created")
 os.path.exists(ev) and os.remove(ev)
 
+# --------------------------------- 9a. no fabricated casing in the output
+p_demo = (
+    '@@ -1,1 +1,4 @@\n ctx\n'
+    f'+AWS_ACCESS_KEY_ID = "{AWS_ID}"\n'
+    f'+AWS_SECRET_ACCESS_KEY = "{AWS_SK}"\n'
+    f'+DB_PASSWORD = "{DB_PW}"\n'
+    '+SAFE_SETTING = os.environ.get("SAFE_SETTING", "hello")\n'
+)
+demo = mod.scan_patch("app/config.py", p_demo)
+check("no duplicate from the uppercased variant", len(demo) == 3,
+      f"got {[(x['rule'], x['preview']) for x in demo]}")
+check("reported casing is the casing in the source",
+      all(x["preview"].startswith(("AKIA", "wJal", "s3cr")) for x in demo),
+      str([x["preview"] for x in demo]))
+
 # ---------------------------------------------------------- 9b. config
 cfg_off = {"allow": [], "skip_files": [], "path": None}
 entries = [
