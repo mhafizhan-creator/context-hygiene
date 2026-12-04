@@ -1,0 +1,10 @@
+{
+  "_comment": "This repository's own documentation and tests necessarily contain credential-shaped examples — that is what they are testing. Everything else, including all shipped code, is still scanned by the dogfood job in .github/workflows/test.yml.",
+  "allow": [
+    "^README\\.md$",
+    "^SECURITY\\.md$",
+    "^index\\.html$",
+    "^examples/",
+    "^test_scanner\\.py$"
+  ]
+}

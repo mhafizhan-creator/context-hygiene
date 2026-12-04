@@ -261,8 +261,20 @@ check("load_config reads allow", len(loaded["allow"]) == 1)
 check("load_config reads skip_files", len(loaded["skip_files"]) == 1)
 check("load_config ignores unknown keys", "extra" not in loaded)
 
+missing_path = os.path.join(tempfile.gettempdir(), "definitely-not-a-config.json")
+os.environ["INPUT_CONFIG"] = missing_path
 missing = mod.load_config()
+os.environ.pop("INPUT_CONFIG", None)
 check("missing config is not an error", missing["path"] is None)
+
+# This repository ships its own config; make sure it loads and does its job.
+repo_cfg = mod.load_config() if os.path.exists(os.path.join(HERE, ".context-hygiene.json")) else None
+if repo_cfg is not None:
+    check("repo config loads", bool(repo_cfg["allow"]))
+    check("repo config exempts the test fixtures",
+          any(p.search("test_scanner.py") for p in repo_cfg["allow"]))
+    check("repo config still scans shipped code",
+          not any(p.search("action/scan.py") for p in repo_cfg["allow"]))
 
 # ------------------------------- 9c. severity, providers, entropy, SARIF
 check("every finding carries a valid severity",
