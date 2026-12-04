@@ -1,0 +1,28 @@
+name: Context Hygiene — Secret Scanner
+description: Block pull requests that introduce hardcoded secrets.
+version: 1.0.0
+author: Muhammad Hafizhan
+license: MIT
+categories:
+  - code-quality
+  - security
+features:
+  - Scans only the lines a PR adds, so legacy history never blocks a merge.
+  - Redacts every match — never echoes a secret into a comment.
+  - Posts or updates a single PR comment with a fix procedure.
+  - Fails the check so the merge is blocked until fixed.
+  - Stdlib-only Python — no pip install, no Docker, ~2s runtime.
+plans:
+  - name: Free
+    price_myr_month: 0
+    features: Public repos, all rules, unlimited scans.
+  - name: Starter
+    price_myr_month: 5
+    features: 3 private repos, 30-day history, email alerts.
+  - name: Pro
+    price_myr_month: 25
+    features: 10 private repos, 12-month history, Slack alerts, custom rules.
+  - name: Team
+    price_myr_month: 50
+    features: Unlimited repos, SSO, org policy, audit export.
+billing_note: Paid plans are billed with Stripe Checkout in MYR. The Marketplace listing itself is free.

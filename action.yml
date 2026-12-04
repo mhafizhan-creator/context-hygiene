@@ -1,0 +1,31 @@
+name: Context Hygiene — Secret Scanner
+description: Block pull requests that introduce hardcoded secrets. Comments a redacted fix report.
+
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  github-token:
+    description: Token used to read the PR diff and post the review comment.
+    required: false
+    default: ${{ github.token }}
+  fail-on-findings:
+    description: Fail the check (blocking merge) when a secret is found.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Scan pull request
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: python "${{ github.action_path }}/action/scan.py"
