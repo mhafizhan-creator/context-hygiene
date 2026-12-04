@@ -60,6 +60,21 @@ check("no duplicate findings for one value", len(f1) == len(set((x["line"], x["p
 blob = " ".join(f["preview"] for f in f1)
 check("no full secret in output", not any(s in blob for s in (AWS_ID, AWS_SK, STRIPE, DB_PW, SQL_PW)))
 
+# Template references are not secrets. `${{ secrets.X }}` with spaces is the
+# normal GitHub Actions form and was being reported before this test existed.
+refs_ok = [
+    'GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}',
+    'TOKEN: ${{ github.token }}',
+    'PASSWORD = "${ MY_VAR }"',
+    'SECRET = "{{ vault_secret }}"',
+    'API_KEY: $API_KEY_ENV',
+    'GITHUB_TOKEN: ${{ inputs.github-token }}',
+    'FAIL: ${{ inputs.fail-on-severity }}',
+]
+for line in refs_ok:
+    hits = mod.scan_patch("a.yml", "@@ -1,1 +1,2 @@\n ctx\n+" + line + "\n")
+    check(f"template reference not flagged: {line[:34]}", hits == [], str(hits))
+
 # ------------------------------------------------ 2. the six bypasses, fixed
 def caught(label, patch, filename="app.py"):
     hits = mod.scan_patch(filename, patch)

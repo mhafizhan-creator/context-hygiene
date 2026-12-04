@@ -42,9 +42,9 @@ SEVERITY_ICON = {"critical": "🟥", "high": "🟧", "medium": "🟨", "low": "�
 # (name, severity, regex, capture group holding the secret)
 #
 # Rules that match a credential shape anywhere in the text. These also run over
-# reassembled string literals, so `"AKIA" + "IOSFODNN7EXAMPLE"` is caught.
-# Boundaries use a lookbehind rather than \b, because a secret split across
-# literals joins with no word boundary between the fragments.
+# reassembled string literals, so a key split across two literals still matches
+# once the fragments are joined. Boundaries use a lookbehind rather than \b,
+# because a split secret joins with no word boundary between its fragments.
 # Order matters: when two rules match the same value, the first one wins.
 PATTERN_RULES = [
     ("AWS Access Key ID", "critical",
@@ -109,11 +109,11 @@ ALLOW = re.compile(
     r"sample|redacted|your[_-]?\w*|todo|none|null|true|false|test[_-]?\w*)$"
 )
 ALLOW_VAR = re.compile(
-    r"^(?:\$\{[A-Za-z_][\w.]*\}"     # ${VAR}
-    r"|\$\{\{[A-Za-z_][\w.]*\}\}"    # ${{VAR}}
-    r"|\{\{[A-Za-z_][\w.]*\}\}"      # {{VAR}}
-    r"|\$[A-Za-z_][\w.]*"            # $VAR
-    r"|%[A-Za-z_][\w.]*%)$"          # %VAR%
+    r"^(?:\$\{\s*[A-Za-z_][\w.-]*\s*\}"       # ${VAR} and ${ VAR }
+    r"|\$\{\{\s*[A-Za-z_][\w.-]*\s*\}\}"      # ${{ VAR }} incl. inputs.github-token
+    r"|\{\{\s*[A-Za-z_][\w.-]*\s*\}\}"        # {{ VAR }}
+    r"|\$[A-Za-z_][\w.-]*"                    # $VAR
+    r"|%[A-Za-z_][\w.-]*%)$"                  # %VAR%
 )
 # Code, not a literal: password = os.environ.get("X") / getpass() / str(...)
 CODEY = re.compile(r"^\s*(?:[A-Za-z_][\w.]*\s*\(|os\.|sys\.|process\.|settings\.|config\.|env\.)")
@@ -456,7 +456,7 @@ def build_comment(findings, unscannable, pr_url, blocking=0, threshold="low"):
             "",
             "### How to fix",
             "1. **Revoke the credential now.** It is in the git history the moment this PR was pushed.",
-            "2. Move the value to a repository secret: `Settings → Secrets and variables → Actions`.",
+            "2. Move the value to a repository secret (Settings → Secrets and variables → Actions).",
             "3. Reference it in code as an environment variable, never a literal.",
             "4. If the file was committed by mistake, remove it from the index and rotate again.",
             "",
