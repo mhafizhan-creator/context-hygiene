@@ -32,8 +32,8 @@ RULES = [
     ("Private Key Block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"), 0),
     ("JSON Web Token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), 0),
     ("Hardcoded Credential", re.compile(
-        r"(?i)\b(?:api[_-]?key|apikey|secret|password|passwd|token|access[_-]?token)\b"
-        r"\s*[:=]\s*['\"]?([A-Za-z0-9_\-/+.]{12,})"), 1),
+        r"(?i)[A-Za-z0-9_]*(?:api[_-]?key|apikey|secret|password|passwd|token|credential)"
+        r"[A-Za-z0-9_]*\s*[:=]\s*['\"]?([A-Za-z0-9_\-/+.!#$%^&*@~?]{12,})"), 1),
 ]
 
 # Values that look like secrets but are placeholders / test fixtures.
@@ -76,7 +76,14 @@ def redact(value):
 
 def is_allowlisted(value):
     v = value.strip().strip("'\"")
-    return bool(ALLOW.match(v)) or not v or v.lower() in {"password", "secret", "token"}
+    if not v or v.lower() in {"password", "secret", "token", "credential"}:
+        return True
+    # Code, not a literal: password = os.environ.get("X") / getpass() / str(...)
+    if "(" in v or ")" in v:
+        return True
+    if v.lower().startswith(("os.", "sys.", "process.", "env.", "settings.", "config.")):
+        return True
+    return bool(ALLOW.match(v))
 
 
 def scan_patch(filename, patch):
@@ -94,17 +101,25 @@ def scan_patch(filename, patch):
             continue
         if raw.startswith("+"):
             text = raw[1:]
+            hits = []
             for name, rx, grp in RULES:
                 for m in rx.finditer(text):
                     value = m.group(grp) if grp else m.group(0)
                     if is_allowlisted(value):
                         continue
-                    findings.append({
+                    hits.append({
                         "file": filename,
                         "line": new_line,
                         "rule": name,
                         "preview": redact(value),
                     })
+            # One finding per line: a specific rule (AWS/Stripe/...) beats the
+            # generic catch-all, otherwise every AWS key reports twice.
+            if len(hits) > 1:
+                specific = [h for h in hits if h["rule"] != "Hardcoded Credential"]
+                if specific:
+                    hits = specific[:1]
+            findings.extend(hits[:1])
             new_line += 1
         elif raw.startswith("-"):
             continue
