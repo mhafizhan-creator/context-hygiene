@@ -201,7 +201,3 @@ Both run the identical assertions: the checks execute at import time, so the two
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
----
-
-*Built by Muhammad Hafizhan. Telecom and network engineer by day, building this because secrets keep reaching production.*
